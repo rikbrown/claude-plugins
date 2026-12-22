@@ -36,8 +36,14 @@ marketplace installs them from there:
 
 ### From an earlier install
 
-These plugins used to be in `rikbrown/teamclaude`, under the same marketplace name. To get updates from here, run
-`/plugin marketplace add rikbrown/claude-plugins`. The plugins keep their IDs, settings and saved data.
+These plugins used to be in `rikbrown/teamclaude`, under the same marketplace name. To get updates from here:
+
+1. In `~/.claude/settings.json`, under `extraKnownMarketplaces.rikclaude`, change `rikbrown/teamclaude` to
+   `rikbrown/claude-plugins`.
+2. Run `claude plugin marketplace add rikbrown/claude-plugins`.
+
+The plugins stay installed, with their IDs, settings and saved data. Do not remove the old marketplace first: that
+uninstalls its plugins.
 
 ## Develop
 
