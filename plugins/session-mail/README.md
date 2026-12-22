@@ -23,7 +23,7 @@ Node.js 20 or later:
 ```bash
 mkdir -p ~/.session-mail-hub && chmod 700 ~/.session-mail-hub
 curl -fsSLo ~/.session-mail-hub/hub.mjs \
-  https://raw.githubusercontent.com/rikbrown/teamclaude/rik/main/plugins/session-mail/hub/hub.mjs
+  https://raw.githubusercontent.com/rikbrown/claude-plugins/main/plugins/session-mail/hub/hub.mjs
 
 node ~/.session-mail-hub/hub.mjs add-machine laptop    # prints the token of that machine, once
 node ~/.session-mail-hub/hub.mjs add-machine desktop
@@ -88,7 +88,7 @@ WantedBy=default.target
 Install the plugin, and pick **user** scope:
 
 ```
-/plugin marketplace add rikbrown/teamclaude
+/plugin marketplace add rikbrown/claude-plugins
 /plugin install session-mail@rikclaude
 ```
 
@@ -97,13 +97,14 @@ Then save the hub and the machine's token, from a terminal:
 ```bash
 mkdir -p ~/.local/bin
 curl -fsSLo ~/.local/bin/session-mail \
-  https://raw.githubusercontent.com/rikbrown/teamclaude/rik/main/plugins/session-mail/bin/session-mail
+  https://raw.githubusercontent.com/rikbrown/claude-plugins/main/plugins/session-mail/bin/session-mail
 chmod +x ~/.local/bin/session-mail
 
 ~/.local/bin/session-mail setup http://<address>:3460    # asks for the token
 ```
 
-`setup` checks the token with the hub before it saves anything. Restart the sessions that are open.
+`setup` checks the token with the hub before it saves anything. In sessions that are already open, run
+`/reload-plugins`.
 
 ## Use
 

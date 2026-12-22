@@ -57,7 +57,7 @@ The hook is TypeScript that Node runs directly, so it needs Node 22.18 or later.
 ## Install
 
 ```
-/plugin marketplace add rikbrown/teamclaude
+/plugin marketplace add rikbrown/claude-plugins
 /plugin install permission-triage@rikclaude
 ```
 

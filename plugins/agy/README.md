@@ -16,7 +16,7 @@ change the API under it. Tested on Claude Code 2.1.335 with `agy` 1.5.23.
 ## Install
 
 ```
-/plugin marketplace add rikbrown/teamclaude
+/plugin marketplace add rikbrown/claude-plugins
 /plugin install agy@rikclaude
 ```
 

@@ -7,8 +7,8 @@
     "name": "Rik Brown",
     "url": "https://github.com/rikbrown"
   },
-  "homepage": "https://github.com/rikbrown/teamclaude/blob/rik/main/plugins/jump-to-last-prompt/README.md",
-  "repository": "https://github.com/rikbrown/teamclaude",
+  "homepage": "https://github.com/rikbrown/claude-plugins/blob/main/plugins/jump-to-last-prompt/README.md",
+  "repository": "https://github.com/rikbrown/claude-plugins",
   "license": "MIT",
   "keywords": ["transcript", "scroll", "navigation", "mod"]
 }

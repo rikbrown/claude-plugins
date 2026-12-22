@@ -7,8 +7,8 @@
     "name": "Rik Brown",
     "url": "https://github.com/rikbrown"
   },
-  "homepage": "https://github.com/rikbrown/teamclaude/blob/rik/main/plugins/agent-row-model/README.md",
-  "repository": "https://github.com/rikbrown/teamclaude",
+  "homepage": "https://github.com/rikbrown/claude-plugins/blob/main/plugins/agent-row-model/README.md",
+  "repository": "https://github.com/rikbrown/claude-plugins",
   "license": "MIT",
   "keywords": ["subagents", "model", "effort", "statusline", "mod"]
 }

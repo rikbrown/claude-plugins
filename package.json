@@ -1,0 +1,13 @@
+{
+  "name": "claude-plugins",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:mods": "for p in plugins/*/tests; do claude plugin test \"$(dirname \"$p\")\" || exit 1; done"
+  }
+}

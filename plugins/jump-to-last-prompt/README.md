@@ -9,7 +9,7 @@ Code update can change the API under it. Tested on Claude Code 2.1.289.
 ## Install
 
 ```
-/plugin marketplace add rikbrown/teamclaude
+/plugin marketplace add rikbrown/claude-plugins
 /plugin install jump-to-last-prompt@rikclaude
 ```
 

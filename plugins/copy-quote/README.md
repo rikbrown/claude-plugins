@@ -12,7 +12,7 @@ change the API under it. Tested on Claude Code 2.1.312.
 ## Install
 
 ```
-/plugin marketplace add rikbrown/teamclaude
+/plugin marketplace add rikbrown/claude-plugins
 /plugin install copy-quote@rikclaude
 ```
 

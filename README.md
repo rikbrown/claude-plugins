@@ -1,0 +1,50 @@
+# claude-plugins
+
+My plugins for [Claude Code](https://claude.com/claude-code). Most of them are **mods**: plugins of function hooks that
+change Claude Code itself. Mods are an early-access feature, so a Claude Code update can change the API under them.
+
+## Install
+
+```
+/plugin marketplace add rikbrown/claude-plugins
+/plugin install <name>@rikclaude
+```
+
+Pick **user** scope. In sessions that are already open, run `/reload-plugins`.
+
+## Plugins
+
+| Plugin | What it does |
+| --- | --- |
+| [`jump-to-last-prompt`](plugins/jump-to-last-prompt/README.md) | Scroll the fullscreen transcript to your last prompt with /last or a key chord. |
+| [`conn-retry`](plugins/conn-retry/README.md) | Retry with exponential backoff when a response dies on "Connection lost mid-response". |
+| [`self-compact`](plugins/self-compact/README.md) | A tool that lets Claude run /compact on its own session, then resume with a prompt it writes, and a reminder to use it when the context is large. |
+| [`decisions`](plugins/decisions/README.md) | A ledger of the decisions Claude asks you to make, and its answers to you drawn as replies: a pane, a band of open IDs and unread replies, and a chord to jump to each. |
+| [`copy-quote`](plugins/copy-quote/README.md) | A [Copy] button under each reply that quotes a draft, which copies the draft without the quote bars. |
+| [`agent-row-model`](plugins/agent-row-model/README.md) | Shows each subagent's model and effort in its row of the agent list, with its elapsed time and tokens. |
+| [`permission-triage`](plugins/permission-triage/README.md) | Decides each Bash permission prompt, so no unattended session waits on one: allows an rm inside the worktree or a temp directory, denies the rest, and leaves the privacy check's prompts to the person. |
+| [`agy`](plugins/agy/README.md) | Gemini agent types that run Google's Antigravity CLI (agy) on your machine, with your own sign-in. |
+| [`session-mail`](plugins/session-mail/README.md) | SendMessage and ListAgents reach your Claude Code sessions on other machines, through a small hub you run. |
+
+These two need a [TeamClaude](https://github.com/rikbrown/teamclaude) proxy. Their code is in that repository, and this
+marketplace installs them from there:
+
+| Plugin | What it does |
+| --- | --- |
+| [`rikclaude-agents`](https://github.com/rikbrown/teamclaude/blob/rik/main/plugins/rikclaude-agents/README.md) | Effort-pinned subagents for a TeamClaude fleet: one named agent per model and effort level, plus the routing policy that goes with them. |
+| [`teamclaude-hud`](https://github.com/rikbrown/teamclaude/blob/rik/main/plugins/teamclaude-hud/README.md) | TeamClaude fleet usage at the right of the prompt footer, and per-seat bars in a /teamclaude pane. |
+
+### From an earlier install
+
+These plugins used to be in `rikbrown/teamclaude`, under the same marketplace name. To get updates from here, run
+`/plugin marketplace add rikbrown/claude-plugins`. The plugins keep their IDs, settings and saved data.
+
+## Develop
+
+```bash
+npm test             # permission-triage and the session-mail hub, on Node.js 22.18 or later
+npm run test:mods    # the tests of each mod, with your installed Claude Code
+claude --plugin-dir plugins/<name>
+```
+
+A change reaches installed copies only when `version` in the plugin's `plugin.json` goes up.

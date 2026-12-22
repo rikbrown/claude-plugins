@@ -12,7 +12,7 @@ Code update can change the API under it. Tested on Claude Code 2.1.334.
 ## Install
 
 ```
-/plugin marketplace add rikbrown/teamclaude
+/plugin marketplace add rikbrown/claude-plugins
 /plugin install self-compact@rikclaude
 ```
 
