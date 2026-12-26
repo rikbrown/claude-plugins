@@ -34,6 +34,8 @@ export type LogLine = Common & {
 
 export type StopEvent = Common & {
   type: 'stop'
+  // The `uid` of the decision.
+  uid: string
   event: 'raised' | 'updated' | 'ruled' | 'withdrawn'
   decision: string
   raisedAt: number
@@ -76,10 +78,13 @@ export type Decision = {
   page: string | null
   // The epic whose log holds its raise and its ruling.
   epic: string | null
+  // Random: its identity in the log, where many worktrees have a D1. Null for a decision that an earlier version raised.
+  uid: string | null
 }
 
-// A record that the log of its epic does not hold yet. `key` names the tool call and the record's place in it.
-export type PendingEntry = { key: string; epic: string; record: LogRecord }
+// A record that the log of its epic does not hold yet. `key` names the tool call and the record's place in it. `isKept`:
+// the answer of its call said that the record is kept. Until then only that call writes it.
+export type PendingEntry = { key: string; epic: string; record: LogRecord; isKept: boolean }
 
 // One worktree's decisions. `next` is the number of the next ID; it restarts at 1 when no decision is left. `epic` is
 // the directory of the log that the last call named.

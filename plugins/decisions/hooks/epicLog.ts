@@ -1,55 +1,78 @@
 import type { EngineInterface } from 'claude-code'
 
 import { SHARE_MISSING_EXIT } from '../log/contract.ts'
-import type { Outcome } from '../log/contract.ts'
-import { closeAll, dequeue, isOfCall } from './ledger'
+import type { Entry, Outcome } from '../log/contract.ts'
+import { closeAll, dequeue, isOfCall, keep, recordName } from './ledger'
 import type { Written } from './ledger'
 import { STORE_PREFIX, changeStored, readStored } from './ledgerStore'
 
 // Longer than the command's own limit, so that its message arrives first.
 const COMMAND_TIMEOUT_MS = 30_000
-export const DIGEST_TIMEOUT_MS = 150_000
+// No call takes this long: a record that is older and has no answer is from a process that stopped.
+const ORPHAN_MS = 5 * 60 * 1000
 
-export type Ran = { stdout: string } | { problem: string }
+export type Ran = { stdout: string } | { problem: string; isShareMissing: boolean }
 
 export const baseName = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
 
-export async function runLog(
-  $: EngineInterface,
-  args: string[],
-  stdin = '',
-  timeoutMs = COMMAND_TIMEOUT_MS,
-): Promise<Ran> {
+export async function runLog($: EngineInterface, args: string[], stdin = ''): Promise<Ran> {
   try {
     const argv = [`${$.plugin.root}/bin/decisions-log`, ...args]
-    const { exitCode, stdout, stderr } = await $.process.run(argv, { stdin, timeoutMs })
+    const { exitCode, stdout, stderr } = await $.process.run(argv, { stdin, timeoutMs: COMMAND_TIMEOUT_MS })
     if (exitCode === 0) return { stdout: stdout.trim() }
-    if (exitCode === SHARE_MISSING_EXIT) return { problem: 'the share is not mounted, or does not answer.' }
+    if (exitCode === SHARE_MISSING_EXIT) return { problem: 'the share is not mounted, or does not answer.', isShareMissing: true }
 
-    return { problem: stderr.trim() || `decisions-log ended with ${exitCode}.` }
+    return { problem: stderr.trim() || `decisions-log ended with ${exitCode}.`, isShareMissing: false }
   } catch (error) {
-    return { problem: `decisions-log did not run: ${error instanceof Error ? error.message : String(error)}.` }
+    return { problem: `decisions-log did not run: ${error instanceof Error ? error.message : String(error)}.`, isShareMissing: false }
   }
 }
 
-// Writes the pending records of a stored ledger to the log. The records of `call` are new: a refusal of one goes to the
-// model. An earlier call already told the model that its records are kept, so the command writes those in any case.
-export async function flush($: EngineInterface, key: string, call: string | null): Promise<Written> {
-  const { pending } = await readStored($, key)
-  const nothing: Written = { problem: null, refusals: new Map(), isNewEpic: false }
-  if (pending.length === 0) return nothing
-  const entries = pending.map(entry => ({ ...entry, isRetry: !isOfCall(entry.key, call) }))
+async function writeEntries($: EngineInterface, entries: Entry[]): Promise<{ outcomes: Outcome[] } | Extract<Ran, { problem: string }>> {
   const ran = await runLog($, ['write'], JSON.stringify({ entries }))
-  if ('problem' in ran) return { ...nothing, problem: ran.problem }
-  const outcomes = JSON.parse(ran.stdout) as Outcome[]
-  const keys = new Set(outcomes.map(outcome => outcome.key))
-  await changeStored($, key, stored => ({ ledger: dequeue(stored, keys) }))
-  const own = outcomes.filter(outcome => isOfCall(outcome.key, call))
+  if ('problem' in ran) return ran
+  try {
+    return { outcomes: JSON.parse(ran.stdout) }
+  } catch {
+    return { problem: 'decisions-log gave no answer.', isShareMissing: false }
+  }
+}
+
+export type Flushed = Written & { isShareMissing: boolean }
+
+// Writes pending records of a stored ledger to the log: those of `call`, and those that an earlier call answered as kept.
+// A record of another call that still runs is that call's to write, because only that call can tell the model of a
+// refusal.
+export async function flush($: EngineInterface, key: string, call: string | null): Promise<Flushed> {
+  const { pending } = await readStored($, key)
+  const now = await $.clock.now()
+  const entries = pending
+    .filter(entry => isOfCall(entry.key, call) || entry.isKept || now - entry.record.at > ORPHAN_MS)
+    .map(({ key: entryKey, epic, record }) => ({ key: entryKey, epic, record, isRetry: !isOfCall(entryKey, call) }))
+  const own = entries.filter(entry => !entry.isRetry).map(entry => entry.key)
+  const flushed: Flushed = { problem: null, refusals: new Map(), dropped: [], isNewEpic: false, isShareMissing: false }
+  if (entries.length === 0) return flushed
+  const written = await writeEntries($, entries)
+  if ('problem' in written) {
+    if (own.length > 0) await changeStored($, key, stored => ({ ledger: keep(stored, own) }))
+
+    return { ...flushed, ...written }
+  }
+  const outcomeOf = new Map(written.outcomes.map(outcome => [outcome.key, outcome]))
+  const refused = entries.filter(entry => entry.isRetry && outcomeOf.get(entry.key)?.refusal)
+  // With no call there is nobody to tell: the record waits for the next call.
+  const waiting = new Set(call === null ? refused.map(entry => entry.key) : [])
+  const settled = written.outcomes.filter(outcome => outcome.problem === null && !waiting.has(outcome.key))
+  const done = new Set(settled.map(outcome => outcome.key))
+  await changeStored($, key, stored => ({ ledger: keep(dequeue(stored, done), own) }))
+  const outcomes = own.flatMap(entryKey => outcomeOf.get(entryKey) ?? [])
 
   return {
-    problem: null,
-    refusals: new Map(own.flatMap(({ refusal }, index) => (refusal === null ? [] : [[index, refusal] as const]))),
-    isNewEpic: own.some(outcome => outcome.isNewEpic),
+    ...flushed,
+    problem: written.outcomes.find(({ key: entryKey, problem }) => problem !== null && (call === null || own.includes(entryKey)))?.problem ?? null,
+    refusals: new Map(outcomes.flatMap(({ refusal }, index) => (refusal === null ? [] : [[index, refusal] as const]))),
+    dropped: refused.map(({ key: entryKey, record }) => `${recordName(record)}: ${outcomeOf.get(entryKey)!.refusal}`),
+    isNewEpic: outcomes.some(outcome => outcome.isNewEpic),
   }
 }
 
@@ -60,17 +83,23 @@ function isThere($: EngineInterface, path: string) {
   )
 }
 
+async function sweepLedger($: EngineInterface, key: string): Promise<{ isShareMissing: boolean }> {
+  const root = key.slice(STORE_PREFIX.length)
+  const isGone = !(await isThere($, root)) && (await isThere($, root.slice(0, root.lastIndexOf('/')) || '/'))
+  const now = await $.clock.now()
+  if (isGone) await changeStored($, key, stored => ({ ledger: closeAll(stored, baseName(root), now) }))
+  const { problem, isShareMissing } = await flush($, key, null)
+  if (isGone && problem === null) await $.store.delete(key)
+
+  return { isShareMissing }
+}
+
 // Writes what earlier sessions of this machine kept, closes the decisions of worktrees that no longer exist, and deletes
 // the ledgers of those. A worktree whose parent is missing too can be on a disk that is not mounted: it stays.
 export async function sweep($: EngineInterface) {
   for (const key of await $.store.keys()) {
     if (!key.startsWith(STORE_PREFIX)) continue
-    const root = key.slice(STORE_PREFIX.length)
-    const isGone = !(await isThere($, root)) && (await isThere($, root.slice(0, root.lastIndexOf('/')) || '/'))
-    const now = await $.clock.now()
-    if (isGone) await changeStored($, key, stored => ({ ledger: closeAll(stored, baseName(root), now) }))
-    const { problem } = await flush($, key, null)
-    if (problem !== null) return
-    if (isGone) await $.store.delete(key)
+    const { isShareMissing } = await sweepLedger($, key).catch(() => ({ isShareMissing: false }))
+    if (isShareMissing) return
   }
 }

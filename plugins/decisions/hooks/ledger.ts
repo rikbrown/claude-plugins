@@ -1,13 +1,15 @@
 import {
-  CLAUSES,
   CLAUSE_TEST,
   DIRECTION,
   EPIC_HELP,
-  STOPS,
   isEpic,
+  isStop,
+  isUrl,
   normaliseLineId,
   parseLine,
+  plural,
   stopWords,
+  textError,
 } from '../log/contract.ts'
 import type {
   Common,
@@ -22,41 +24,36 @@ import type {
   StopEvent,
 } from '../types'
 
-export const ACTIONS = ['raise', 'log', 'update', 'rule', 'withdraw', 'list', 'digest'] as const
+export const ACTIONS = ['raise', 'log', 'update', 'rule', 'withdraw', 'list'] as const
 export type Action = (typeof ACTIONS)[number]
 type ChangeAction = 'raise' | 'update' | 'rule' | 'withdraw'
 
+// The fields as the model gave them, unchecked: `itemErrors` reads each one before use.
 export type Item = {
-  id?: string
-  title?: string
-  body?: string
-  options?: DecisionOption[]
-  recommendation?: string
-  ruling?: string
-  stop?: Stop
-  because?: string
-  page?: string
+  id?: unknown
+  title?: unknown
+  body?: unknown
+  options?: unknown
+  recommendation?: unknown
+  ruling?: unknown
+  stop?: unknown
+  because?: unknown
+  page?: unknown
 }
 
 // `ids`: these decisions in full. Otherwise: the open decisions in full when `before` is null, and `limit` closed
-// decisions below `before`, newest ID first.
-export type ListQuery = { ids: string[] | null; before: string | null; limit: number }
+// decisions below `before`, newest ID first. `epic`: whose digest the line IDs are of, when the call names one.
+export type ListQuery = { ids: string[] | null; before: string | null; limit: number; epic: string | null }
 // `epic`: null when the call names none.
 export type ChangeRequest = { action: ChangeAction; epic: string | null; items: Item[] }
 export type LogRequest = { action: 'log'; epic: string | null; items: Record<string, unknown>[] }
-export type DigestRequest = { action: 'digest'; epic: string | null; published: string | null }
-export type Request =
-  | ChangeRequest
-  | LogRequest
-  | { action: 'list'; query: ListQuery }
-  | DigestRequest
+export type Request = ChangeRequest | LogRequest | { action: 'list'; query: ListQuery }
 
 export const EMPTY_LEDGER: Ledger = { next: 1, decisions: [], epic: null, pending: [] }
 
 // A ruled or withdrawn decision stays in the ledger for this long after its last change.
 export const CLOSED_TTL_MS = 7 * 24 * 60 * 60 * 1000
-const TITLE_MAX = 200
-const BODY_MAX = 20_000
+const LABEL_MAX = 500
 const OPTION_KEY = /^[a-z0-9]{1,3}$/
 const LATEST_CLOSED = 5
 const CLOSED_PAGE = 20
@@ -84,7 +81,7 @@ export function restore(stored: unknown): Ledger {
   return { ...EMPTY_LEDGER, ...stored, decisions }
 }
 
-const NO_CLAUSE = { stop: null, because: null, page: null, epic: null }
+const NO_CLAUSE = { stop: null, because: null, page: null, epic: null, uid: null }
 
 export function prune(ledger: Ledger, now: number): Ledger {
   const decisions = ledger.decisions.filter(
@@ -103,16 +100,9 @@ export function parseRequest(input: Record<string, unknown>): Request | { error:
   if (typeof action !== 'string' || !(ACTIONS as readonly string[]).includes(action)) {
     return { error: `action must be one of ${ACTIONS.join(', ')}.` }
   }
-  if (action === 'list') return parseList(input)
   if (input.epic !== undefined && !isEpic(input.epic)) return { error: EPIC_HELP }
   const epic = input.epic ?? null
-  if (action === 'digest') {
-    if (input.published !== undefined && typeof input.published !== 'string') {
-      return { error: 'published must be the build that digest returned.' }
-    }
-
-    return { action, epic, published: input.published ?? null }
-  }
+  if (action === 'list') return parseList(input, epic)
   const items = input.items ?? []
   if (!Array.isArray(items) || items.some(item => typeof item !== 'object' || item === null)) {
     return { error: 'items must be an array of objects.' }
@@ -121,7 +111,7 @@ export function parseRequest(input: Record<string, unknown>): Request | { error:
   return { action, epic, items } as ChangeRequest | LogRequest
 }
 
-function parseList({ ids, before, limit }: Record<string, unknown>): Request | { error: string } {
+function parseList({ ids, before, limit }: Record<string, unknown>, epic: string | null): Request | { error: string } {
   if (ids !== undefined) {
     const normalised = Array.isArray(ids)
       ? ids.map(id => (typeof id === 'string' ? (normaliseId(id) ?? normaliseLineId(id)) : null))
@@ -131,7 +121,7 @@ function parseList({ ids, before, limit }: Record<string, unknown>): Request | {
     }
     if (before !== undefined || limit !== undefined) return { error: 'list takes ids, or before and limit: not both.' }
 
-    return { action: 'list', query: { ids: normalised as string[], before: null, limit: 0 } }
+    return { action: 'list', query: { ids: normalised as string[], before: null, limit: 0, epic } }
   }
   const beforeId = typeof before === 'string' ? normaliseId(before) : null
   if (before !== undefined && beforeId === null) return { error: 'before must be an ID, such as D38.' }
@@ -140,7 +130,7 @@ function parseList({ ids, before, limit }: Record<string, unknown>): Request | {
   }
   const fallback = beforeId === null ? LATEST_CLOSED : CLOSED_PAGE
 
-  return { action: 'list', query: { ids: null, before: beforeId, limit: (limit as number | undefined) ?? fallback } }
+  return { action: 'list', query: { ids: null, before: beforeId, limit: (limit as number | undefined) ?? fallback, epic } }
 }
 
 function checkOptions(options: unknown): string | null {
@@ -151,6 +141,7 @@ function checkOptions(options: unknown): string | null {
       return 'each option key must be 1 to 3 lowercase letters or digits, such as a.'
     }
     if (typeof option.label !== 'string' || option.label.trim() === '') return `option ${option.key} needs a label.`
+    if (option.label.length > LABEL_MAX) return `the label of option ${option.key} has at most ${LABEL_MAX} characters.`
     if (keys.has(option.key)) return `option key ${option.key} appears twice.`
     keys.add(option.key)
   }
@@ -158,20 +149,37 @@ function checkOptions(options: unknown): string | null {
   return null
 }
 
-function checkText(item: Item, isRaise: boolean): string | null {
-  if (isRaise && (typeof item.title !== 'string' || item.title.trim() === '')) return 'raise needs a title.'
-  if (isRaise && (typeof item.body !== 'string' || item.body.trim() === '')) return 'raise needs a body.'
-  if (item.title !== undefined && (typeof item.title !== 'string' || item.title.length > TITLE_MAX)) {
-    return `a title is a string of at most ${TITLE_MAX} characters.`
-  }
-  if (item.body !== undefined && (typeof item.body !== 'string' || item.body.length > BODY_MAX)) {
-    return `a body is a string of at most ${BODY_MAX} characters.`
-  }
+type Fields = Partial<Pick<Decision, 'title' | 'body' | 'options' | 'recommendation' | 'because' | 'page'>> & { stop?: Stop }
 
-  return item.options === undefined ? null : checkOptions(item.options)
+const CARD_TEXTS = ['title', 'body', 'because', 'page'] as const
+
+// The checked fields of the card that an item sets, and what is wrong with the others.
+function cardFields(item: Item): { fields: Fields; errors: string[] } {
+  const errors: string[] = []
+  const fields: Fields = {}
+  for (const field of CARD_TEXTS) {
+    const value = item[field]
+    if (value === undefined) continue
+    const error = textError(field, value)
+    if (error) errors.push(error)
+    else fields[field] = (value as string).trim()
+  }
+  if (fields.page && !isUrl(fields.page)) errors.push('page must be a URL.')
+  if (typeof item.recommendation === 'string' && item.recommendation.trim() === '') fields.recommendation = null
+  else if (item.recommendation !== undefined) {
+    const error = textError('recommendation', item.recommendation)
+    if (error) errors.push(error)
+    else fields.recommendation = (item.recommendation as string).trim()
+  }
+  const optionsError = item.options === undefined ? null : checkOptions(item.options)
+  if (optionsError) errors.push(optionsError)
+  else if (item.options !== undefined) fields.options = item.options as DecisionOption[]
+  if (isStop(item.stop)) fields.stop = item.stop
+
+  return { fields, errors }
 }
 
-const isPage = (page: unknown) => typeof page === 'string' && /^https?:\/\/\S+$/.test(page)
+const DIRECTION_PAGE = 'a direction check needs page, the URL of a page with pictures.'
 
 // What a session does with a decision that names no clause: first the test, so that a real stop is raised again.
 export function refusalText(titles: string[], hasEpic: boolean): string {
@@ -185,22 +193,120 @@ export function refusalText(titles: string[], hasEpic: boolean): string {
   ].join('\n\n')
 }
 
-export const NO_CLAUSE_LINE =
-  `No stop clause. Test it: ${CLAUSES.map(({ key, words }) => `(${key}) ${words}`).join(', ')}. ` +
-  'If a clause applies, update it with stop and because. If none does, act on the recommendation, log it, and withdraw this.'
+const NO_CLAUSE_HELP =
+  'If a clause applies, update the decision with stop (the letter) and because (one sentence: why the clause applies). ' +
+  'If none does, act on its recommendation, log that, and withdraw the decision.'
+const NO_CLAUSE_LINE = 'No stop clause: see the test above.'
+const NO_BECAUSE = 'because is missing: one sentence that says why the clause applies.'
 
-// Why the clause of a raised or changed decision does not stand. A decision with no clause has its own refusal.
-function checkClause({ title, stop, because, page }: Decision): string | null {
-  if (!STOPS.includes(stop as Stop)) return `"${title}": stop must be one of ${STOPS.join(', ')}.`
-  if (typeof because !== 'string' || because.trim() === '') {
-    return `"${title}": because needs one sentence that says why the clause applies.`
-  }
-  if (stop === DIRECTION && !isPage(page)) return `"${title}": a direction check needs page, the URL of a page with pictures.`
+// The test, once for all the open decisions that an earlier version raised, or null.
+function clauseTestText(decisions: Decision[], epic: string | null): string | null {
+  const bare = decisions.filter(decision => decision.status === 'open' && decision.stop === null)
+  if (bare.length === 0) return null
+  const epicHelp = epic === null ? ` The update needs epic too. ${EPIC_HELP}` : ''
 
-  return null
+  return `No stop clause: ${bare.map(({ id }) => id).join(', ')}. ${CLAUSE_TEST}\n${NO_CLAUSE_HELP}${epicHelp}`
 }
 
 export type Applied = { ledger: Ledger; touched: Decision[] } | { error: string }
+type Change = { epic: string | null; mention: string | null; now: number }
+
+function raise(ledger: Ledger, items: Item[], { epic, mention, now }: Change): Applied {
+  const checked = items.map(item => cardFields(item))
+  const errors = items.flatMap((item, index) => {
+    const { fields, errors: wrong } = checked[index]!
+    if (item.id !== undefined) wrong.push('raise gives the IDs: leave id out.')
+    for (const field of ['title', 'body'] as const) if (item[field] === undefined) wrong.push(`${field} is missing.`)
+    if (fields.stop && item.because === undefined) wrong.push(NO_BECAUSE)
+    if (fields.stop === DIRECTION && item.page === undefined) wrong.push(DIRECTION_PAGE)
+    if (fields.stop === DIRECTION && items.length > 1) wrong.push('raise the direction check in a call of its own.')
+
+    return wrong.map(error => `Item ${index + 1}: ${error}`)
+  })
+  const bare = items.filter(item => !isStop(item.stop))
+  if (bare.length > 0) {
+    const refusal = refusalText(bare.map(item => String(item.title ?? '')), epic !== null)
+
+    return { error: [refusal, ...(errors.length > 0 ? [`Also wrong:\n${errors.join('\n')}`] : [])].join('\n\n') }
+  }
+  if (epic === null) errors.push(`The epic is not known. ${EPIC_HELP}`)
+  if (errors.length > 0) return { error: `Not raised. Nothing in this call was raised.\n${errors.join('\n')}` }
+
+  const touched = checked.map(({ fields }, index): Decision => ({
+    id: `D${ledger.next + index}`,
+    title: fields.title!,
+    body: fields.body!,
+    options: fields.options ?? [],
+    recommendation: fields.recommendation ?? null,
+    status: 'open',
+    ruling: null,
+    mentions: mention === null ? [] : [mention],
+    raisedAt: now,
+    changedAt: now,
+    stop: fields.stop!,
+    because: fields.because!,
+    page: fields.page ?? null,
+    epic,
+    uid: crypto.randomUUID(),
+  }))
+
+  return { ledger: { ...ledger, next: ledger.next + items.length, decisions: [...ledger.decisions, ...touched], epic }, touched }
+}
+
+function updated(current: Decision, item: Item, epic: string | null): Decision | { errors: string[] } {
+  const { fields, errors } = cardFields(item)
+  const next: Decision = { ...current, ...fields, epic: current.epic ?? epic, uid: current.uid ?? crypto.randomUUID() }
+  const isBare = item.stop === undefined ? current.stop === null && current.status === 'open' : !isStop(item.stop)
+  if (isBare) errors.push(`no stop clause. ${CLAUSE_TEST}\n${NO_CLAUSE_HELP}`)
+  if (next.stop !== null) {
+    if (next.because === null) errors.push(NO_BECAUSE)
+    if (next.epic === null) errors.push(`the epic is not known. ${EPIC_HELP}`)
+    if ((next.stop === DIRECTION) !== (current.stop === DIRECTION)) {
+      errors.push('an update cannot make or end a direction check. Withdraw it and raise it again.')
+    } else if (next.stop === DIRECTION && next.page === null) errors.push(DIRECTION_PAGE)
+  }
+
+  return errors.length > 0 ? { errors } : next
+}
+
+function closed(current: Decision, item: Item, action: 'rule' | 'withdraw'): Decision | { errors: string[] } {
+  const isMissing = item.ruling === undefined || item.ruling === null || item.ruling === ''
+  if (isMissing && action === 'rule') return { errors: ['rule needs the ruling.'] }
+  const error = isMissing ? null : textError('ruling', item.ruling)
+  if (error) return { errors: [error] }
+
+  return { ...current, status: action === 'rule' ? 'ruled' : 'withdrawn', ruling: isMissing ? null : (item.ruling as string).trim() }
+}
+
+function changeEach(ledger: Ledger, action: Exclude<ChangeAction, 'raise'>, items: Item[], { epic, mention, now }: Change): Applied {
+  const decisions = [...ledger.decisions]
+  const touched: Decision[] = []
+  const errors: string[] = []
+  for (const item of items) {
+    const line = typeof item.id === 'string' ? normaliseLineId(item.id) : null
+    const id = typeof item.id === 'string' ? normaliseId(item.id) : null
+    const index = decisions.findIndex(decision => decision.id === id)
+    if (line) errors.push(`${line} is a line of the log. Record what the person said about it with rule.`)
+    else if (!id) errors.push(`${action} needs the id of each item, such as D3.`)
+    else if (index === -1) errors.push(`${id} is not in this worktree's ledger. Use list to see it.`)
+    else {
+      const current = decisions[index]!
+      const changed = action === 'update' ? updated(current, item, epic) : closed(current, item, action)
+      if ('errors' in changed) {
+        errors.push(...changed.errors.map(error => `${id}: ${error}`))
+        continue
+      }
+      const isKnown = mention === null || current.mentions.includes(mention)
+      decisions[index] = { ...changed, mentions: isKnown ? current.mentions : [...current.mentions, mention], changedAt: now }
+      touched.push(decisions[index])
+    }
+  }
+  if (errors.length > 0) {
+    return { error: [...errors, ...(items.length > 1 ? ['Nothing in this call was changed.'] : [])].join('\n') }
+  }
+
+  return { ledger: { ...ledger, decisions, epic }, touched }
+}
 
 /**
  * Applies one tool call to the ledger. `mention` is the call's tool_use_id, or null for a call that the main
@@ -209,90 +315,9 @@ export type Applied = { ledger: Ledger; touched: Decision[] } | { error: string 
 export function apply(ledger: Ledger, request: ChangeRequest, mention: string | null, now: number): Applied {
   const { action, items } = request
   if (items.length === 0) return { error: `${action} needs at least one item.` }
-  const epic = request.epic ?? ledger.epic
-  if (action === 'raise') {
-    const bare = items.filter(item => item.stop === undefined || item.stop === null)
-    if (bare.length > 0) return { error: refusalText(bare.map(item => String(item.title ?? '')), epic !== null) }
-    if (epic === null) return { error: `Not raised: the epic is not known. ${EPIC_HELP}` }
-    if (items.length > 1 && items.some(item => item.stop === DIRECTION)) {
-      return { error: 'Raise the direction check in a call of its own.' }
-    }
-  }
+  const change = { epic: request.epic ?? ledger.epic, mention, now }
 
-  const decisions = [...ledger.decisions]
-  let next = ledger.next
-  const touched: Decision[] = []
-  const mentions = (decision: Decision) =>
-    mention === null || decision.mentions.includes(mention) ? decision.mentions : [...decision.mentions, mention]
-
-  for (const item of items) {
-    const textError = checkText(item, action === 'raise')
-    if (textError) return { error: textError }
-
-    if (action === 'raise') {
-      if (item.id !== undefined) return { error: 'raise gives the IDs: leave id out.' }
-      const decision: Decision = {
-        id: `D${next}`,
-        title: item.title!.trim(),
-        body: item.body!.trim(),
-        options: item.options ?? [],
-        recommendation: item.recommendation?.trim() || null,
-        status: 'open',
-        ruling: null,
-        mentions: mention === null ? [] : [mention],
-        raisedAt: now,
-        changedAt: now,
-        stop: item.stop!,
-        because: typeof item.because === 'string' ? item.because.trim() : null,
-        page: item.page ?? null,
-        epic,
-      }
-      const clauseError = checkClause(decision)
-      if (clauseError) return { error: clauseError }
-      next += 1
-      decisions.push(decision)
-      touched.push(decision)
-      continue
-    }
-
-    const line = typeof item.id === 'string' ? normaliseLineId(item.id) : null
-    if (line) return { error: `${line} is a line of the log. Record what the person said about it with rule.` }
-    const id = typeof item.id === 'string' ? normaliseId(item.id) : null
-    if (!id) return { error: `${action} needs the id of each item, such as D3.` }
-    const index = decisions.findIndex(decision => decision.id === id)
-    if (index === -1) return { error: `${id} is not in this worktree's ledger. Use list to see it.` }
-    const current = decisions[index]!
-    const ruling = item.ruling?.trim() || null
-    if (action === 'rule' && !ruling) return { error: `rule needs the ruling for ${id}.` }
-
-    const changed: Decision = {
-      ...current,
-      ...(item.title === undefined ? {} : { title: item.title.trim() }),
-      ...(item.body === undefined ? {} : { body: item.body.trim() }),
-      ...(item.options === undefined ? {} : { options: item.options }),
-      ...(item.recommendation === undefined ? {} : { recommendation: item.recommendation.trim() || null }),
-      ...(action === 'rule' ? { status: 'ruled' as const, ruling } : {}),
-      ...(action === 'withdraw' ? { status: 'withdrawn' as const, ruling } : {}),
-      ...(item.stop === undefined ? {} : { stop: item.stop }),
-      ...(item.because === undefined ? {} : { because: item.because }),
-      ...(item.page === undefined ? {} : { page: item.page }),
-      epic: current.epic ?? epic,
-      mentions: mentions(current),
-      changedAt: now,
-    }
-    if (action === 'update' && changed.status === 'open') {
-      if (changed.stop === null) return { error: `${id}: ${NO_CLAUSE_LINE}` }
-      if ((changed.stop === DIRECTION) !== (current.stop === DIRECTION)) {
-        return { error: `${id}: an update cannot make or end a direction check. Withdraw it and raise it again.` }
-      }
-      const clauseError = checkClause(changed)
-      if (clauseError) return { error: clauseError }
-    }
-    decisions[index] = changed
-    touched.push(changed)
-  }
-
-  return { ledger: { ...ledger, next, decisions, epic }, touched }
+  return action === 'raise' ? raise(ledger, items, change) : changeEach(ledger, action, items, change)
 }
 
 export type LogEntry = { epic: string; record: LogRecord }
@@ -301,10 +326,11 @@ export type LogEntry = { epic: string; record: LogRecord }
 // is not in the log.
 export function stopEntries(decisions: Decision[], action: ChangeAction, session: string): LogEntry[] {
   return decisions.flatMap(decision => {
-    const { id, stop, because, page, title, raisedAt, changedAt, ruling, epic, status } = decision
-    if (stop === null || because === null || epic === null) return []
+    const { id, uid, stop, because, page, title, raisedAt, changedAt, ruling, epic, status } = decision
+    if (uid === null || stop === null || because === null || epic === null) return []
     const record: StopEvent = {
       type: 'stop',
+      uid,
       event: action === 'raise' ? 'raised' : status === 'open' ? 'updated' : status,
       at: changedAt,
       session,
@@ -335,15 +361,22 @@ export function closeAll(ledger: Ledger, session: string, now: number): Ledger {
   const open = ledger.decisions.filter(decision => decision.status === 'open')
   const decisions = ledger.decisions.map(decision => (decision.status === 'open' ? withdraw(decision) : decision))
 
-  return enqueue({ ...ledger, decisions }, `gone:${now}`, stopEntries(open.map(withdraw), 'withdraw', session))
+  const entries = stopEntries(open.map(withdraw), 'withdraw', session)
+
+  return keep(enqueue({ ...ledger, decisions }, `gone:${now}`, entries), entries.map((_, index) => entryKey(`gone:${now}`, index)))
 }
 
-// Takes back a raise that the log refused.
-export function unraise(ledger: Ledger, ids: string[]): Ledger {
-  const decisions = ledger.decisions.filter(decision => !ids.includes(decision.id))
-  const isLatest = idNumber(ids.at(-1)!) === ledger.next - 1
+// Takes back a call that the log refused in full: its new decisions, and the epic that it set.
+export function takeBack(ledger: Ledger, raised: string[], epic: { before: string | null; after: string | null }): Ledger {
+  const decisions = ledger.decisions.filter(decision => !raised.includes(decision.id))
+  const isLatest = raised.length > 0 && idNumber(raised.at(-1)!) === ledger.next - 1
 
-  return { ...ledger, decisions, next: isLatest ? idNumber(ids[0]!) : ledger.next }
+  return {
+    ...ledger,
+    decisions,
+    next: isLatest ? idNumber(raised[0]!) : ledger.next,
+    epic: ledger.epic === epic.after ? epic.before : ledger.epic,
+  }
 }
 
 // The items of a `rule` call that name a line of the digest, as records; and the rest, which name decisions.
@@ -352,10 +385,10 @@ export function splitRulings(items: Item[], common: Common): { rulings: LineRuli
   const rest: Item[] = []
   for (const item of items) {
     const line = typeof item.id === 'string' ? normaliseLineId(item.id) : null
-    const ruling = typeof item.ruling === 'string' ? item.ruling.trim() : ''
+    const error = line === null ? null : textError('ruling', item.ruling)
     if (line === null) rest.push(item)
-    else if (ruling === '') return { error: `rule needs the ruling for ${line}.` }
-    else rulings.push({ type: 'ruling', ...common, line, ruling })
+    else if (error) return { error: `${line}: ${error} Nothing in this call was recorded.` }
+    else rulings.push({ type: 'ruling', ...common, line, ruling: (item.ruling as string).trim() })
   }
 
   return { rulings, rest }
@@ -377,7 +410,7 @@ export const entryKey = (call: string, index: number) => `${call}:${index}`
 export const isOfCall = (key: string, call: string | null) => call !== null && key.startsWith(`${call}:`)
 
 export function enqueue(ledger: Ledger, call: string, entries: LogEntry[]): Ledger {
-  const added: PendingEntry[] = entries.map((entry, index) => ({ key: entryKey(call, index), ...entry }))
+  const added: PendingEntry[] = entries.map((entry, index) => ({ key: entryKey(call, index), ...entry, isKept: false }))
 
   return { ...ledger, pending: [...ledger.pending, ...added] }
 }
@@ -387,20 +420,39 @@ export const dequeue = (ledger: Ledger, keys: Set<string>): Ledger => ({
   pending: ledger.pending.filter(entry => !keys.has(entry.key)),
 })
 
-// What became of the records of one call. `problem`: why the log took none of them yet, or null. `refusals`: the reason
-// by the record's place in the call.
-export type Written = { problem: string | null; refusals: Map<number, string>; isNewEpic: boolean }
+// Marks the records whose call answers that they are kept: from now on any call writes them.
+export const keep = (ledger: Ledger, keys: string[]): Ledger => ({
+  ...ledger,
+  pending: ledger.pending.map(entry => (keys.includes(entry.key) ? { ...entry, isKept: true } : entry)),
+})
+
+// What became of the records of one call. `problem`: why the log does not hold some of them yet, or null. `refusals`:
+// why it never takes one, by the record's place in the call. `dropped`: the same for kept records of earlier calls.
+export type Written = { problem: string | null; refusals: Map<number, string>; dropped: string[]; isNewEpic: boolean }
+
+export function recordName(record: LogRecord): string {
+  switch (record.type) {
+    case 'line':
+      return `the line "${record.did}"`
+    case 'stop':
+      return `${record.decision} (${record.event})`
+    case 'ruling':
+      return `the ruling on ${record.line}`
+  }
+}
 
 // The end of a result: where the records are, when that needs a word.
-export function placeText(epic: string, { problem, isNewEpic }: Written): string | null {
+export function placeText(epic: string, { problem, dropped, isNewEpic }: Written): string {
+  const sentences: string[] = []
   if (problem !== null) {
-    return (
-      `Kept in this session's store, not yet in ${epic}: ${problem} The next call writes it. Continue the work. ` +
-      'If your work ends before that, name it in your last report.'
+    sentences.push(
+      `Kept in this session's store, not yet in ${epic}: ${problem} Do not send it again: the next call writes it. ` +
+        'Continue the work. If your work ends before that, name it in your last report.',
     )
-  }
+  } else if (isNewEpic) sentences.push(`${epic} is a new directory: check the name.`)
+  if (dropped.length > 0) sentences.push(`The log refused a record that an earlier call kept. ${dropped.join(' ')} Send it again.`)
 
-  return isNewEpic ? `${epic} is a new directory: check the name.` : null
+  return sentences.join(' ')
 }
 
 // A model that guesses an epic moves the worktree to it: the result says so.
@@ -409,19 +461,23 @@ export const movedText = (before: string | null, after: string | null) =>
     ? null
     : `The epic of this worktree was ${before} and is now ${after}. If your brief does not name ${after}, give epic "${before}" in the next call.`
 
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
-
 export function loggedText(epic: string, count: number, written: Written): { result: string } | { deny: string } {
+  const { problem, refusals } = written
   const place = placeText(epic, written)
-  if (written.problem !== null) return { result: place! }
-  const logged = count - written.refusals.size
-  if (written.refusals.size > 0) {
-    const refused = [...written.refusals].map(([index, reason]) => `Item ${index + 1}: ${reason}`)
-    const rest = logged === 0 ? [] : [`The other ${plural(logged, 'line')} ${logged === 1 ? 'is' : 'are'} logged: send only the refused again.`]
+  const others = count - refusals.size
+  if (refusals.size > 0) {
+    const refused = [...refusals].map(([index, reason]) => `Item ${index + 1}: ${reason}`)
+    const state = `${others === 1 ? 'is' : 'are'} ${problem === null ? 'logged' : 'kept'}`
+    const rest = others === 0 ? [] : [`The other ${plural(others, 'line')} ${state}: send only the refused again.`]
 
-    return { deny: ['Not logged.', ...refused, ...rest].join(' ') }
+    return { deny: ['Not logged.', ...refused, ...rest, place].filter(Boolean).join(' ') }
   }
-  const sentences = [`Logged ${plural(count, 'line')} in ${epic}.`, place, `No card and no ring: the next digest shows ${count === 1 ? 'it' : 'them'}. Continue the work.`]
+  if (problem !== null) return { result: place }
+  const sentences = [
+    `Logged ${plural(count, 'line')} in ${epic}.`,
+    place,
+    `No card and no ring: the next digest shows ${count === 1 ? 'it' : 'them'}. Continue the work.`,
+  ]
 
   return { result: sentences.filter(Boolean).join(' ') }
 }
@@ -462,18 +518,19 @@ export function decisionText(decision: Decision): string {
 const closedLine = (decision: Decision) =>
   [`${decision.id} [${decision.status}] ${decision.title}`, outcomeText(decision)].filter(Boolean).join(' · ')
 
-export function listText(ledger: Ledger, { ids, before, limit }: ListQuery): string {
+export function listText(ledger: Ledger, { ids, before, limit }: Omit<ListQuery, 'epic'>): string {
   if (ids !== null) {
     const missing = (id: string) =>
       `${id} is not in this worktree's ledger. A closed decision leaves it 7 days after its last change.`
 
-    return ids
-      .map(id => {
-        const decision = ledger.decisions.find(candidate => candidate.id === id)
+    const found = ledger.decisions.filter(({ id }) => ids.includes(id))
+    const texts = ids.map(id => {
+      const decision = found.find(candidate => candidate.id === id)
 
-        return decision ? decisionText(decision) : missing(id)
-      })
-      .join('\n\n')
+      return decision ? decisionText(decision) : missing(id)
+    })
+
+    return [clauseTestText(found, ledger.epic), ...texts].filter(Boolean).join('\n\n')
   }
 
   const closed = ledger.decisions
@@ -484,11 +541,12 @@ export function listText(ledger: Ledger, { ids, before, limit }: ListQuery): str
   const sections: string[] = []
   if (before === null) {
     if (ledger.epic !== null) sections.push(`Epic: ${ledger.epic}`)
-    if (ledger.pending.length > 0) {
-      sections.push(`Kept in this session's store until the share answers: ${plural(ledger.pending.length, 'record')}. The next call writes them.`)
-    }
+    const kept = ledger.pending.filter(entry => entry.isKept).length
+    if (kept > 0) sections.push(`Kept in this session's store, not yet in the log: ${plural(kept, 'record')}. The next call writes them.`)
     if (ledger.decisions.length === 0) return [...sections, 'The ledger of this worktree is empty.'].join('\n\n')
     const open = ledger.decisions.filter(decision => decision.status === 'open')
+    const test = clauseTestText(open, ledger.epic)
+    if (test) sections.push(test)
     sections.push(open.length === 0 ? 'No open decisions.' : open.map(decisionText).join('\n\n'))
   }
   if (page.length > 0) {

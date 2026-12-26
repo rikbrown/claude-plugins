@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { SHARE_MISSING_EXIT, normaliseLineId, parseLine } from '../plugins/decisions/log/contract.ts';
-import { giveNumbers, readEpic, writeEntries } from '../plugins/decisions/log/store.ts';
+import { currentStops, endRun, readEpic, startRun, stateHash, writeEntries } from '../plugins/decisions/log/store.ts';
 
 const PLUGIN = fileURLToPath(new URL('../plugins/decisions/', import.meta.url));
 const CLI = join(PLUGIN, 'bin/decisions-log');
@@ -24,26 +24,27 @@ function withRoot(run) {
           resolve({ code: error ? error.code : 0, stdout: stdout.trim(), stderr: stderr.trim() }));
         child.stdin.end(stdin ?? '');
       });
-    const add = (fields = {}) => {
-      const all = { epic: EPIC, kind: 'naming', did: 'Kept the label', why: 'Short', other: 'Long', undo: 'Revert #1', ref: '#1', visible: 'no', ...fields };
+    const add = ({ epic = EPIC, ...fields } = {}) => {
+      const all = { kind: 'naming', did: 'Kept the label', why: 'Short', other: 'Long', undo: 'Revert #1', ref: '#1', visible: false, ...fields };
 
-      return log(['add', ...Object.entries(all).filter(([, value]) => value !== null).flatMap(([name, value]) => ['--' + name, value])]);
+      return log(['add', ...(epic === null ? ['--session', 'one'] : ['--epic', epic])], { stdin: JSON.stringify(all) });
     };
-    const digest = async (...args) => {
-      const ran = await log(['digest', '--epic', EPIC, ...args]);
-      const directory = / of \S+: (\S+)$/m.exec(ran.stdout)?.[1];
-      const build = directory?.split('/').at(-1);
-      if (directory) directories.push(directory);
+    const rule = (id, fields) => log(['rule', '--epic', EPIC, id], { stdin: JSON.stringify(fields) });
+    let published = 0;
+    // Publishes to a directory of the test, and gives the page.
+    const digest = async () => {
+      published += 1;
+      const directory = join(root, 'pages-' + published);
+      const ran = await log(['digest', '--epic', EPIC, '--publish', `cp -R "$1" '${directory}'`]);
+      const page = join(directory, 'index.html');
 
-      return { ...ran, directory, build, html: directory ? readFileSync(join(directory, 'index.html'), 'utf8') : null };
+      return { ...ran, directory, html: existsSync(page) ? readFileSync(page, 'utf8') : null };
     };
-    const publish = build => log(['digest', '--epic', EPIC, '--published', build]);
     const files = () => (existsSync(join(root, EPIC, 'acted')) ? readdirSync(join(root, EPIC, 'acted')).sort() : []);
-    const directories = [];
     try {
-      await run({ root, log, add, digest, publish, files, acted: join(root, EPIC, 'acted') });
+      await run({ root, log, add, rule, digest, files, acted: join(root, EPIC, 'acted') });
     } finally {
-      for (const directory of [root, ...directories]) rmSync(directory, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     }
   };
 }
@@ -52,7 +53,7 @@ const line = (fields = {}) => ({
   type: 'line', at: 1000, session: 'one', kind: 'naming', did: 'Kept it', why: 'Short', other: 'Long', undo: 'Revert', ref: '#1', visible: false, ...fields,
 });
 const stop = (fields = {}) => ({
-  type: 'stop', event: 'raised', at: 1000, session: 'one', decision: 'D1', raisedAt: 1000, stop: 'c', because: 'It sends a message.', page: null,
+  type: 'stop', uid: 'u1', event: 'raised', at: 1000, session: 'one', decision: 'D1', raisedAt: 1000, stop: 'c', because: 'It sends a message.', page: null,
   title: 'Send it', recommendation: 'D1a (Yes)', ruling: null, ...fields,
 });
 const entry = (record, isRetry = false) => ({ key: 'k', epic: EPIC, record, isRetry });
@@ -74,19 +75,20 @@ test('add refuses a missing or a wrong field, and writes nothing', withRoot(asyn
   }
   const cases = [
     [{ kind: 'colour' }, /^kind must be one of gate, /],
-    [{ visible: null }, /^visible must be true or false/],
-    [{ visible: 'maybe' }, /^visible must be true or false/],
-    [{ visible: 'yes' }, /^a visible line needs screenshot/],
-    [{ visible: 'yes', screenshot: '/nowhere.png' }, /^screenshot: \/nowhere\.png is not a file/],
-    [{ visible: 'yes', screenshot: CLI }, /is not a PNG or a JPEG/],
-    [{ 'no-screenshot': 'Words only' }, /go with visible: true/],
+    [{ visible: undefined }, /^visible must be true or false/],
+    [{ visible: 'yes' }, /^visible must be true or false/],
+    [{ visible: true }, /^a visible line needs screenshot/],
+    [{ visible: true, screenshot: '/nowhere.png' }, /^screenshot: \/nowhere\.png is not a file/],
+    [{ visible: true, screenshot: CLI }, /is not a PNG or a JPEG/],
+    [{ visible: true, screenshot: '/x.png', noScreenshot: 'Words only' }, /^a visible line needs screenshot/],
+    [{ visible: true, noScreenshot: 'x'.repeat(1001) }, /^noScreenshot has at most 1000 characters/],
+    [{ noScreenshot: 'Words only' }, /go with visible: true/],
     [{ alarm: 'loud' }, /^alarm must be one of/],
     [{ did: 'x'.repeat(1001) }, /^did has at most 1000 characters/],
     [{ epic: null }, /^epic is the directory/],
     [{ epic: 'shop' }, /^epic is the directory/],
     [{ epic: '../shop/x' }, /^epic is the directory/],
     [{ epic: '/shop/x' }, /^epic is the directory/],
-    [{ colour: 'red' }, /colour/],
   ];
   for (const [fields, expected] of cases) {
     const { code, stderr } = await add(fields);
@@ -94,6 +96,13 @@ test('add refuses a missing or a wrong field, and writes nothing', withRoot(asyn
     assert.match(stderr, expected);
   }
   assert.equal((await log(['remove'])).code, 2);
+  for (const stdin of ['', '{"did":', '["did"]']) {
+    const { code, stderr } = await log(['add', '--epic', EPIC], { stdin });
+    assert.equal(code, 2);
+    assert.match(stderr, /JSON[^]*<<'EOF'/);
+  }
+  assert.equal((await log(['add', '--epic', EPIC, '--did', 'x'])).code, 2);
+  assert.match((await log(['digest', '--epic', EPIC])).stderr, /^digest needs --publish/);
   assert.deepEqual(readdirSync(root), ['.agent-share-ready']);
 }));
 
@@ -124,17 +133,68 @@ test('50 writers at once lose no line, and leave no temporary file', withRoot(as
   assert.equal(new Set(numbersIn(html)).size, 50);
 }));
 
-test('a retry gives the same file, and another machine or session its own', withRoot(async ({ root, files }) => {
+test('a retry gives the same file, also after the name of the machine changes, and another session its own', withRoot(async ({ root, files }) => {
   await writeEntries(root, [entry(line())], 'desk');
-  await writeEntries(root, [entry(line({ at: 9000 }), true)], 'desk');
+  await writeEntries(root, [entry(line({ at: 9000 }), true)], 'laptop');
   assert.equal(files().length, 1);
   assert.equal((await readEpic(root, EPIC)).lines[0].at, 1000);
-  await writeEntries(root, [entry(line())], 'laptop');
   await writeEntries(root, [entry(line({ session: 'two' }))], 'desk');
-  assert.equal(files().length, 3);
+  assert.equal(files().length, 2);
 }));
 
-test('the page has red lines first, then visible, gate and product lines, then the other kinds', withRoot(async ({ root, digest, publish }) => {
+test('a stop closes also after the name of the machine changes, and two stops with one ID stay two', withRoot(async ({ root, digest }) => {
+  await writeEntries(root, [entry(stop()), entry(stop({ uid: 'u2', session: 'two', title: 'Send another' }))], 'desk');
+  await writeEntries(root, [entry(stop({ event: 'ruled', at: 2000, ruling: 'D1a' }))], 'laptop');
+  const { html } = await digest();
+  assert.match(html, /Open stops \(1\)[^]*Send another/);
+  assert.doesNotMatch(html, /Send it/);
+  assert.match(html, /Outward message 2/);
+}));
+
+test('the shell runs nothing that is in the text of a line', withRoot(async ({ root, log }) => {
+  const command = [
+    "'" + CLI + "' add --epic " + EPIC + " <<'EOF'",
+    '{ "kind": "naming", "visible": false, "why": "$HOME", "other": "$(touch ' + join(root, 'one') + ')", "ref": "it\'s",',
+    '  "did": "Kept \\"it\\"", "undo": "Run `touch ' + join(root, 'two') + '`" }',
+    'EOF',
+  ].join('\n');
+  execFileSync('/bin/sh', ['-c', command], { env: { ...process.env, DECISIONS_LOG_ROOT: root } });
+  const [stored] = (await readEpic(root, EPIC)).lines;
+  assert.deepEqual([stored.why, stored.did, stored.undo], ['$HOME', 'Kept "it"', 'Run `touch ' + join(root, 'two') + '`']);
+  assert.ok(!existsSync(join(root, 'one')) && !existsSync(join(root, 'two')));
+}));
+
+test('an entry that can never be written is refused, and does not stop the others', withRoot(async ({ root }) => {
+  const picture = join(root, 'locked.png');
+  writeFileSync(picture, PNG);
+  chmodSync(picture, 0);
+  mkdirSync(join(root, 'shop'));
+  writeFileSync(join(root, 'shop', 'plan.md'), '');
+  const inEpic = epic => ({ ...entry(line()), epic });
+  const outcomes = await writeEntries(root, [
+    entry(line({ visible: true, screenshot: picture })),
+    inEpic('shop/plan.md'),
+    inEpic('shop/' + 'x'.repeat(300)),
+    entry(line({ did: 'Good' })),
+  ]);
+  const expected = [/cannot be read \(EACCES\)/, /^shop\/plan\.md cannot be a directory/, /cannot be a directory of the log \(ENAMETOOLONG\)/];
+  for (const [index, reason] of expected.entries()) assert.match(outcomes[index].refusal, reason);
+  assert.deepEqual(outcomes.map(({ problem }) => problem), [null, null, null, null]);
+  assert.equal(outcomes[3].refusal, null);
+  assert.equal(await refusalOf(root, line({ visible: true, screenshot: picture, did: 'Kept' }), 'desk', true), null);
+  assert.deepEqual((await readEpic(root, EPIC)).lines.map(({ did }) => did).sort(), ['Good', 'Kept']);
+}));
+
+test('an entry that fails for now is a problem, and does not stop the others', withRoot(async ({ root }) => {
+  mkdirSync(join(root, 'shop', 'locked'), { recursive: true });
+  chmodSync(join(root, 'shop', 'locked'), 0o500);
+  const outcomes = await writeEntries(root, [{ ...entry(line()), epic: 'shop/locked' }, entry(line())]);
+  assert.match(outcomes[0].problem, /EACCES/);
+  assert.equal(outcomes[0].refusal, null);
+  assert.deepEqual([outcomes[1].problem, outcomes[1].refusal], [null, null]);
+}));
+
+test('the page has red lines first, then visible, gate and product lines, then the other kinds', withRoot(async ({ root, digest }) => {
   const kinds = ['naming', 'database', 'merge', 'eval', 'other', 'architecture', 'process', 'scope', 'product-ux', 'gate'];
   await writeEntries(root, kinds.map((kind, index) => entry(line({ kind, did: 'A ' + kind, at: index + 1 }))));
   await writeEntries(root, [
@@ -143,7 +203,7 @@ test('the page has red lines first, then visible, gate and product lines, then t
     entry(line({ alarm: 'waiver', did: 'Used a waiver' })),
     entry(stop()),
   ]);
-  const { html, stdout, build } = await digest();
+  const { html, stdout } = await digest();
   const order = [...html.matchAll(/<h2>([^<]+)|<strong>([^<]+)/g)].map(([, heading, did]) => heading ?? did);
   assert.deepEqual(order, [
     'Red (1)', 'Used a waiver',
@@ -152,31 +212,84 @@ test('the page has red lines first, then visible, gate and product lines, then t
     'Open stops (1)', 'Send it',
   ]);
   assert.deepEqual(numbersIn(html), Array.from({ length: 13 }, (_, index) => 'L' + (index + 1)));
-  assert.match(html, /Raised in this epic: Stop \(c\) an outward message 1/);
+  assert.match(html, /Raised in this epic: Stop \(c\) Outward message 1/);
   assert.match(html, /No screenshot: Words of a message/);
   assert.match(stdout, /^New lines: 13\. Red: 1\. Open stops: 1\.$/m);
   assert.match(stdout, /^Red L1: Used a waiver$/m);
-  assert.ok(stdout.includes(build));
-  assert.match((await publish(build)).stdout, /^Marked build/);
+  assert.match(stdout, /^Published\.$/m);
 }));
 
-test('a line stays new until a build that held it is published, and keeps its number', withRoot(async ({ add, digest, publish }) => {
+test('a line stays new until a publish succeeds, and keeps its number', withRoot(async ({ add, digest, log, acted, root }) => {
   await add({ did: 'First' });
-  const unpublished = await digest();
+  const failed = await log(['digest', '--epic', EPIC, '--publish', 'exit 3']);
+  assert.equal(failed.code, 1);
+  assert.equal(failed.stderr, 'The publish command ended with 3. The lines stay new. Run digest again later.');
   await add({ did: 'Second' });
+  const first = await digest();
+  assert.match(first.stdout, /^Digest 1 [^]*New lines: 2\./);
+  assert.match(first.html, /<article id="L1"[^]*First/);
+  await add({ did: 'Third' });
   const second = await digest();
-  assert.match(second.stdout, /^Digest 1 /);
-  assert.match(second.stdout, /New lines: 2\./);
-  assert.match(second.html, /<article id="L1"[^]*First/);
-  await publish(unpublished.build);
-  const third = await digest();
-  assert.match(third.stdout, /^Digest 2 [^]*New lines: 1\./);
-  assert.match(third.html, /<h2>Routine \(1\)<\/h2><article id="L2">/);
-  assert.match(third.html, /<details><summary>Digest 1 · [^<]* · 1 line<\/summary><article id="L1">/);
-  await publish(third.build);
-  assert.match((await digest()).stdout, /^Nothing changed in shop\/previews since digest 2, .*publish nothing\.$/);
-  assert.equal((await publish('00000000')).code, 2);
-  assert.equal((await publish('../../x')).code, 2);
+  assert.match(second.stdout, /^Digest 2 [^]*New lines: 1\./);
+  assert.match(second.html, /<h2>Routine \(1\)<\/h2><article id="L3">/);
+  assert.match(second.html, /<details><summary>Digest 1 · [^<]* · 2 lines<\/summary><article id="L[12]">/);
+  const called = join(root, 'called');
+  const quiet = await log(['digest', '--epic', EPIC, '--publish', `touch '${called}'`]);
+  assert.match(quiet.stdout, /^Nothing changed in shop\/previews since digest 2, .*No page was built\.$/);
+  assert.ok(!existsSync(called));
+  assert.equal(readdirSync(join(acted, 'digests')).filter(name => /^\d+$/.test(name)).length, 3);
+}));
+
+test('a digest waits for no other: a second one ends at once while the first publishes', withRoot(async ({ add, log, digest, root }) => {
+  await add();
+  const [flag, go] = [join(root, 'started'), join(root, 'go')];
+  const first = log(['digest', '--epic', EPIC, '--publish', `touch '${flag}'; until [ -e '${go}' ]; do sleep 0.05; done`]);
+  while (!existsSync(flag)) await new Promise(resolve => setTimeout(resolve, 20));
+  const second = await digest();
+  assert.equal(second.code, 1);
+  assert.equal(second.stderr, 'Another digest of shop/previews is running. Run digest again later.');
+  assert.equal(second.html, null);
+  writeFileSync(go, '');
+  assert.equal((await first).code, 0);
+  assert.match((await digest()).stdout, /^Nothing changed/);
+}));
+
+test('digests that start together publish once, and give each line one number', withRoot(async ({ add, digest, acted }) => {
+  await Promise.all(Array.from({ length: 12 }, (_, index) => add({ did: 'Line ' + index })));
+  const ran = await Promise.all([digest(), digest(), digest()]);
+  const pages = ran.flatMap(({ html }) => (html === null ? [] : [html]));
+  assert.equal(pages.length, 1);
+  assert.deepEqual(numbersIn(pages[0]), Array.from({ length: 12 }, (_, index) => 'L' + (index + 1)));
+  assert.equal(readdirSync(join(acted, 'numbers')).length, 12);
+}));
+
+test('a digest that stopped is taken over, and its late end does not mark its lines', withRoot(async ({ root, add, digest, acted }) => {
+  await add({ did: 'First' });
+  const number = await startRun(root, EPIC);
+  assert.equal(await startRun(root, EPIC), null);
+  const old = await readEpic(root, EPIC);
+  const longAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  utimesSync(join(acted, 'digests', String(number)), longAgo, longAgo);
+  await add({ did: 'Second' });
+  assert.match((await digest()).stdout, /New lines: 2\./);
+  const lines = old.lines.map(({ id }) => id);
+  assert.equal(await endRun(root, EPIC, number, { outcome: 'published', lines, rulings: [], state: stateHash(old) }), false);
+  const after = await digest();
+  assert.match(after.stdout, /^Digest 2 [^]*New lines: 0\./);
+  assert.match(after.html, /Digest 1 · [^<]* · 2 lines/);
+  assert.match((await digest()).stdout, /^Nothing changed/);
+}));
+
+test('a publish past its time limit is ended with its children, and a signal ends it too', withRoot(async ({ add, log, root }) => {
+  await add();
+  const late = join(root, 'late');
+  const publish = `(sleep 3; touch '${late}') & wait`;
+  const { code, stderr } = await log(['digest', '--epic', EPIC, '--publish', publish], { env: { DECISIONS_LOG_TIMEOUT_MS: '150' } });
+  // A slow machine can also pass the shorter limit of the build.
+  assert.ok(code === 1 || code === SHARE_MISSING_EXIT);
+  assert.match(stderr, /The publish command ended with SIGKILL|did not answer/);
+  await new Promise(resolve => setTimeout(resolve, 3200));
+  assert.ok(!existsSync(late));
 }));
 
 test('an empty epic makes no page', withRoot(async ({ digest, root }) => {
@@ -184,83 +297,87 @@ test('an empty epic makes no page', withRoot(async ({ digest, root }) => {
   assert.deepEqual(readdirSync(root), ['.agent-share-ready']);
 }));
 
-test('digest --publish marks the build only when the publish command succeeds', withRoot(async ({ add, digest, files, root }) => {
-  await add();
-  const failed = await digest('--publish', 'exit 3');
-  assert.equal(failed.code, 1);
-  assert.match(failed.stderr, /The publish command ended with 3\. The lines of [0-9a-f]{8} stay new/);
-  assert.equal(files().filter(name => name.startsWith('published-')).length, 0);
-  const copy = join(root, 'copy.html');
-  const done = await digest('--publish=cp "$1/index.html" ' + copy);
-  assert.match(done.stdout, /Published, and marked as build [0-9a-f]{8}\.$/);
-  assert.match(readFileSync(copy, 'utf8'), /Kept the label/);
-  const quiet = await digest('--publish', 'touch ' + join(root, 'called'));
-  assert.match(quiet.stdout, /^Nothing changed/);
-  assert.ok(!existsSync(join(root, 'called')));
-}));
-
-test('two digests at once give the same numbers', withRoot(async ({ root, add, digest }) => {
-  await Promise.all(Array.from({ length: 12 }, (_, index) => add({ did: 'Line ' + index })));
-  const pages = await Promise.all([digest(), digest(), digest()]);
-  const numberOf = ({ html }) => Object.fromEntries([...html.matchAll(/<article id="(L\d+)"[^]*?<strong>([^<]+)/g)].map(([, id, did]) => [did, id]));
-  assert.equal(new Set(Object.values(numberOf(pages[0]))).size, 12);
-  assert.deepEqual(numberOf(pages[1]), numberOf(pages[0]));
-  assert.deepEqual(numberOf(pages[2]), numberOf(pages[0]));
-  const ids = (await readEpic(root, EPIC)).lines.map(({ id }) => id);
-  assert.equal((await giveNumbers(root, EPIC, ids)).size, 12);
-}));
-
-test('a number file of a writer that stopped is passed over', withRoot(async ({ add, acted, digest }) => {
+test('a number file that is empty is passed over, and takes no ruling', withRoot(async ({ add, acted, digest, rule }) => {
   await add();
   mkdirSync(join(acted, 'numbers'));
   writeFileSync(join(acted, 'numbers', '1'), '');
   assert.deepEqual(numbersIn((await digest()).html), ['L2']);
+  assert.match((await rule('L1', { ruling: 'undo it' })).stderr, /^L1 is not a line/);
+  assert.equal((await rule('L2', { ruling: 'undo it' })).code, 0);
 }));
 
-test('a ruling strikes the line through and brings a new page', withRoot(async ({ add, digest, publish, log }) => {
+test('a ruling strikes the line through and brings a new page', withRoot(async ({ add, rule, digest, log }) => {
   await add();
-  await publish((await digest()).build);
-  const rule = (...args) => log(['rule', '--epic', EPIC, ...args]);
-  assert.match((await rule('L9', '--ruling', 'undo it')).stderr, /^L9 is not a line of shop\/previews/);
-  assert.equal((await rule('L1')).code, 2);
-  assert.equal((await rule('first', '--ruling', 'x')).code, 2);
-  assert.equal((await rule('l1', '--ruling', 'undo it')).stdout, 'Recorded the ruling on L1.');
+  await digest();
+  assert.match((await rule('L9', { ruling: 'undo it' })).stderr, /^L9 is not a line of shop\/previews/);
+  assert.equal((await rule('L1', {})).code, 2);
+  assert.equal((await rule('first', { ruling: 'x' })).code, 2);
+  assert.equal((await rule('l1', { ruling: 'undo it' })).stdout, 'Recorded the ruling on L1.');
   const { html } = await digest();
   assert.match(html, /<details open><summary>Digest 1 · [^<]* · 1 changed by you<\/summary><article id="L1" class="changed">[^]*<s><strong>Kept the label<\/strong><\/s><br><em>Changed by you:<\/em> undo it/);
   const shown = await log(['show', '--epic', EPIC, 'L1', 'L7']);
   assert.match(shown.stdout, /^L1 \[naming\] Kept the label\n[^]*Changed by the person: undo it\n\nL7 is not a line of shop\/previews\.$/);
 }));
 
-test('a stop leaves the page when it is ruled, and a stop alone brings a new page', withRoot(async ({ root, digest, publish }) => {
+test('a stop leaves the page when it is ruled, and a stop alone brings a new page', withRoot(async ({ root, digest }) => {
   await writeEntries(root, [entry(stop())]);
-  const open = await digest();
-  assert.match(open.html, /Open stops \(1\)/);
-  await publish(open.build);
+  assert.match((await digest()).html, /Open stops \(1\)/);
   await writeEntries(root, [entry(stop({ event: 'updated', at: 2000, title: 'Send it today' }))]);
-  const updated = await digest();
-  assert.match(updated.html, /Send it today/);
-  await publish(updated.build);
+  assert.match((await digest()).html, /Send it today/);
   await writeEntries(root, [entry(stop({ event: 'ruled', at: 3000, ruling: 'D1a' }))]);
   const { html } = await digest();
   assert.doesNotMatch(html, /Open stops/);
-  assert.match(html, /an outward message 1/);
+  assert.match(html, /Outward message 1/);
 }));
+
+test('the order of the events of a stop decides, not the clock', withRoot(async ({ root }) => {
+  await writeEntries(root, [
+    entry(stop()),
+    entry(stop({ event: 'updated', at: 900 })),
+    entry(stop({ event: 'ruled', at: 1000, ruling: 'D1a' })),
+    entry(stop({ uid: 'u2', event: 'withdrawn', at: 500 })),
+    entry(stop({ uid: 'u2' })),
+    entry(stop({ uid: 'u3' })),
+    entry(stop({ uid: 'u3', event: 'updated', at: 1000 })),
+  ]);
+  const events = currentStops((await readEpic(root, EPIC)).stops).map(({ uid, event }) => uid + ' ' + event);
+  assert.deepEqual(events.sort(), ['u1 ruled', 'u2 withdrawn', 'u3 updated']);
+}));
+
+test('a stop that opens and closes between two digests brings a new page, and a digest with no line makes no fold', withRoot(async ({ root, digest }) => {
+  await writeEntries(root, [entry(stop())]);
+  await digest();
+  await writeEntries(root, [entry(stop({ uid: 'u2' })), entry(stop({ uid: 'u2', event: 'withdrawn', at: 2000 }))]);
+  const { html } = await digest();
+  assert.match(html, /Outward message 2/);
+  assert.doesNotMatch(html, /<details/);
+}));
+
+const check = (uid, fields = {}) => stop({ uid, session: uid, stop: 'direction', page: 'https://example.com', ...fields });
 
 test('an epic gets one direction check, from any session or machine', withRoot(async ({ root }) => {
-  const check = (fields = {}) => stop({ stop: 'direction', page: 'https://example.com', ...fields });
-  const claims = await Promise.all(['one', 'two', 'three', 'four'].map(session => refusalOf(root, check({ session }))));
+  const sessions = ['one', 'two', 'three', 'four'];
+  const claims = await Promise.all(sessions.map(uid => refusalOf(root, check(uid))));
   assert.equal(claims.filter(refusal => refusal === null).length, 1);
-  const holder = ['one', 'two', 'three', 'four'][claims.indexOf(null)];
-  assert.equal(await refusalOf(root, check({ session: holder })), null);
-  assert.match(await refusalOf(root, check({ session: 'five' })), new RegExp('^D1 of ' + holder + ' is the direction check of this epic'));
-  assert.match(await refusalOf(root, check({ session: holder }), 'laptop'), /is the direction check/);
-  assert.equal(await refusalOf(root, check({ session: 'five' }), 'desk', true), null);
+  const holder = sessions[claims.indexOf(null)];
+  assert.equal(await refusalOf(root, check(holder), 'laptop'), null);
+  assert.match(await refusalOf(root, check('five')), new RegExp('^D1 of ' + holder + ' is the direction check of this epic'));
+  assert.equal(await refusalOf(root, check('five'), 'desk', true), null);
 }));
 
-test('a picture is copied to the log and to the page', withRoot(async ({ root, add, digest }) => {
+test('a direction check that was withdrawn makes way for one other, and a ruled one never does', withRoot(async ({ root }) => {
+  await writeEntries(root, [entry(check('one')), entry(check('one', { event: 'withdrawn', at: 2000 }))]);
+  const claims = await Promise.all(['two', 'three', 'four'].map(uid => refusalOf(root, check(uid))));
+  assert.equal(claims.filter(refusal => refusal === null).length, 1);
+  const holder = ['two', 'three', 'four'][claims.indexOf(null)];
+  await writeEntries(root, [entry(check(holder, { event: 'ruled', at: 3000, ruling: 'Yes' })), entry(check(holder, { event: 'withdrawn', at: 4000 }))]);
+  assert.match(await refusalOf(root, check('five')), new RegExp('^D1 of ' + holder));
+}));
+
+test('a picture is copied to the log and to the page, also when the picture is gone later', withRoot(async ({ root, add, digest }) => {
   const picture = join(root, 'shot.png');
   writeFileSync(picture, PNG);
-  assert.equal((await add({ visible: 'yes', screenshot: picture })).code, 0);
+  assert.equal((await add({ visible: true, screenshot: picture })).code, 0);
   rmSync(picture);
   const { html, directory } = await digest();
   const [, shot] = /<img src="shots\/([0-9a-f]+\.png)" alt="Screenshot of L1"/.exec(html);
@@ -269,6 +386,81 @@ test('a picture is copied to the log and to the page', withRoot(async ({ root, a
   assert.match(await refusalOf(root, kept), /is not a file/);
   assert.equal(await refusalOf(root, kept, 'desk', true), null);
   assert.match((await digest()).html, /The picture was gone when the share came back/);
+}));
+
+test('a page has the pictures of the new and the changed lines only', withRoot(async ({ root, add, rule, digest }) => {
+  const picture = join(root, 'shot.png');
+  writeFileSync(picture, PNG);
+  const addVisible = did => add({ did, visible: true, screenshot: picture });
+  const pictures = ({ html, directory }) => [
+    [...html.matchAll(/alt="Screenshot of (L\d+)"/g)].map(([, id]) => id).sort(),
+    readdirSync(join(directory, 'shots')).length,
+  ];
+  await addVisible('First');
+  await addVisible('Second');
+  assert.deepEqual(pictures(await digest()), [['L1', 'L2'], 2]);
+  await addVisible('Third');
+  assert.deepEqual(pictures(await digest()), [['L3'], 1]);
+  await rule('L2', { ruling: 'undo it' });
+  await addVisible('Fourth');
+  assert.deepEqual(pictures(await digest()), [['L2', 'L4'], 2]);
+}));
+
+test('a JPEG is a picture, and one above 10 MB is refused', withRoot(async ({ root, add, digest }) => {
+  const picture = join(root, 'shot');
+  writeFileSync(picture, Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+  assert.equal((await add({ visible: true, screenshot: picture })).code, 0);
+  assert.match((await digest()).html, /<img src="shots\/[0-9a-f]{16}\.jpg"/);
+  truncateSync(picture, 10 * 1024 * 1024 + 1);
+  assert.equal(await refusalOf(root, line({ visible: true, screenshot: picture })), 'screenshot: the picture is larger than 10 MB.');
+}));
+
+test('write takes no epic outside the root and no record that add refuses', withRoot(async ({ root, log }) => {
+  const outside = basename(root) + '-escaped';
+  const records = [
+    [{ epic: '../' + outside }, /^epic is the directory/],
+    [{ epic: 'shop/../../' + outside }, /^epic is the directory/],
+    [{ record: line({ kind: '../x' }) }, /^kind must be one of/],
+    [{ record: { ...line(), type: '../x' } }, /^type must be/],
+    [{ record: { type: 'ruling', at: 1, session: 'one', line: '../L1', ruling: 'x' } }, /^line must be an ID/],
+    [{ record: stop({ page: 123 }) }, /^page must be a URL/],
+    [{ record: stop({ because: 'x'.repeat(1001) }) }, /^because has at most/],
+    [{ record: null }, /^a record is an object/],
+  ];
+  const entries = records.map(([fields], index) => ({ ...entry(line()), ...fields, key: String(index) }));
+  const { code, stdout } = await log(['write'], { stdin: JSON.stringify({ entries }) });
+  assert.equal(code, 0);
+  for (const [index, { refusal }] of JSON.parse(stdout).entries()) assert.match(refusal, records[index][1]);
+  assert.ok(!existsSync(join(root, '..', outside)));
+  assert.deepEqual(readdirSync(root), ['.agent-share-ready']);
+}));
+
+test('a record of the share that a page cannot show is named, and copies no file', withRoot(async ({ root, add, acted, digest }) => {
+  await add({ did: 'Good' });
+  const [good] = (await readEpic(root, EPIC)).lines;
+  const store = (type, id, fields) => writeFileSync(join(acted, type + '-' + id + '.json'), JSON.stringify({ ...fields, id, host: 'desk' }));
+  writeFileSync(join(acted, 'secret.json'), 'x');
+  store('line', '0000000000000001', { ...good, visible: true, shot: '../secret.json' });
+  store('line', '0000000000000002', { ...good, visible: true, shot: '0000000000000002.png/../../secret.json' });
+  store('line', '0000000000000003', { ...good, at: 1e300 });
+  store('stop', '0000000000000004', stop({ page: 123 }));
+  store('stop', '0000000000000005', stop({ title: 'x'.repeat(201) }));
+  store('ruling', '0000000000000006', { type: 'ruling', at: 1, session: 'one', line: 'L1', ruling: 7 });
+  const { html, directory, code } = await digest();
+  assert.equal(code, 0);
+  assert.deepEqual(numbersIn(html), ['L1']);
+  assert.match(html, /Not readable: line-0000000000000001\.json, [^<]*, stop-0000000000000005\.json</);
+  assert.deepEqual(readdirSync(directory).sort(), ['index.html', 'shots']);
+  assert.deepEqual(readdirSync(join(directory, 'shots')), []);
+}));
+
+test('help prints the usage', withRoot(async ({ log }) => {
+  for (const args of [['--help'], ['add', '--help'], ['digest', '-h']]) {
+    const { code, stdout } = await log(args);
+    assert.equal(code, 0);
+    assert.match(stdout, /^usage:\n {2}decisions-log add/);
+  }
+  assert.match((await log(['add'])).stderr, /^usage:/);
 }));
 
 test('the text of a line cannot add markup', withRoot(async ({ root, digest }) => {
@@ -296,8 +488,8 @@ test('write answers each entry in order', withRoot(async ({ log }) => {
   const entries = [entry(line()), { ...entry(line({ visible: true, screenshot: '/nowhere.png' })), key: 'j' }];
   const { stdout } = await log(['write'], { stdin: JSON.stringify({ entries }) });
   assert.deepEqual(JSON.parse(stdout), [
-    { key: 'k', refusal: null, isNewEpic: true },
-    { key: 'j', refusal: 'screenshot: /nowhere.png is not a file.', isNewEpic: false },
+    { key: 'k', refusal: null, problem: null, isNewEpic: true },
+    { key: 'j', refusal: 'screenshot: /nowhere.png is not a file.', problem: null, isNewEpic: false },
   ]);
 }));
 

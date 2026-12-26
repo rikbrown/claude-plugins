@@ -1,12 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, copyFile, mkdir, open, readFile, readdir, rename, stat } from 'node:fs/promises'
+import { access, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
 import { join } from 'node:path'
 
-import { stopWords } from './contract.ts'
+import { EPIC_HELP, isEpic, isTime, parseRecord, stopWords } from './contract.ts'
 import type { LineRuling, LogLine, LogRecord, StopEvent } from '../types/index.d.ts'
 import type { Entry, Outcome } from './contract.ts'
+import { HOLD_MS } from './limits.ts'
 
 const MARKER = '.agent-share-ready'
 const READ_POOL = 32
@@ -14,23 +15,32 @@ const PICTURE_MAX_BYTES = 10 * 1024 * 1024
 
 export class ShareMissing extends Error {}
 
+// `host`: for a person who reads the file. A Mac can change its name with the network, so no ID uses it.
 type Stored<T> = T & { id: string; host: string }
 export type StoredLine = Stored<LogLine> & { shot?: string }
 export type StoredStop = Stored<StopEvent>
 export type StoredRuling = Stored<LineRuling>
-// One page that `digest` built. `lines`: the IDs that it shows as new. `state`: a hash of what the page shows.
-export type Build = { type: 'build'; build: string; at: number; lines: string[]; state: string }
-type Published = { type: 'published'; build: string; at: number }
+// `lines` and `rulings`: the IDs that the page showed as new. `state`: a hash of all that it showed. `latest`: the number
+// of the last run when this one ended, which is higher than its own when another one took the epic.
+export type RunEnd = {
+  outcome: 'published' | 'failed' | 'unchanged'
+  latest: number
+  lines: string[]
+  rulings: string[]
+  state: string
+}
+// One run of `digest`. `end`: null while it runs, or when it stopped with no end.
+export type Run = { number: number; at: number; holdMs: number; end: RunEnd | null }
 
 export type Epic = {
   lines: StoredLine[]
   stops: StoredStop[]
   rulings: StoredRuling[]
-  builds: Build[]
-  published: Published[]
+  // By number.
+  runs: Run[]
   // Line ID by line number.
   numbers: Map<number, string>
-  // Files that hold no record.
+  // Files that hold no record that a page can show.
   damaged: string[]
 }
 
@@ -49,7 +59,7 @@ const exists = (path: string) =>
 export async function requireShare(root: string) {
   if (!(await exists(join(root, MARKER)))) {
     throw new ShareMissing(
-      `${root} has no ${MARKER}: the share is not mounted. Do not make the marker or the directory. Continue the work, and log again later.`,
+      `${root} has no ${MARKER}: the share is not mounted. Do not make the marker or the directory.`,
     )
   }
 }
@@ -58,32 +68,66 @@ const temporaryName = (name: string) => `.tmp-${name}-${process.pid}-${randomByt
 
 // Readers never see a half-written file: they skip temporary names, and a rename is one step. The first writer wins, so
 // a retry keeps the time of the first try.
-async function writeOnce(directory: string, name: string, body: string) {
+async function placeOnce(directory: string, name: string, fill: (temporary: string) => Promise<void>) {
   if (await exists(join(directory, name))) return
   const temporary = join(directory, temporaryName(name))
-  const handle = await open(temporary, 'wx')
   try {
-    await handle.writeFile(body)
-  } finally {
-    await handle.close()
+    await fill(temporary)
+    await rename(temporary, join(directory, name))
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined)
+    throw error
   }
-  await rename(temporary, join(directory, name))
+}
+
+const writeOnce = (directory: string, name: string, body: string) =>
+  placeOnce(directory, name, temporary => writeFile(temporary, body, { flag: 'wx' }))
+
+// How long ago a file of the share was written, by the clock of the share: the clocks of two machines can differ by more
+// than the limits here.
+async function ageOf(directory: string, name: string): Promise<number> {
+  const probe = join(directory, temporaryName('now'))
+  try {
+    await writeFile(probe, '-', { flag: 'wx' })
+    const [now, then] = await Promise.all([stat(probe), stat(join(directory, name))])
+
+    return now.mtimeMs - then.mtimeMs
+  } finally {
+    await rm(probe, { force: true }).catch(() => undefined)
+  }
+}
+
+// Makes a file that only one process on any machine can make. False: it exists.
+async function createOnce(path: string, body: string): Promise<boolean> {
+  try {
+    const handle = await open(path, 'wx')
+    try {
+      await handle.writeFile(body)
+    } finally {
+      await handle.close()
+    }
+
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw error
+  }
 }
 
 const hash = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16)
 
-// The ID leaves the time out, so that a second try of the same record gives the same file.
-function recordId(record: LogRecord, host: string): string {
+// A second try of the same record gives the same file: a line leaves its time out, because a shell makes a new one.
+function recordId(record: LogRecord): string {
   switch (record.type) {
     case 'line': {
       const { at: _, ...content } = record
 
-      return hash([host, Object.entries(content).sort(([left], [right]) => (left < right ? -1 : 1))])
+      return hash(Object.entries(content).sort(([left], [right]) => (left < right ? -1 : 1)))
     }
     case 'stop':
-      return hash([host, record.session, record.decision, record.raisedAt, record.event, record.at])
+      return hash([record.uid, record.event, record.at])
     case 'ruling':
-      return hash([host, record.session, record.line, record.ruling, record.at])
+      return hash([record.session, record.line, record.ruling, record.at])
   }
 }
 
@@ -99,85 +143,110 @@ async function pictureExtension(path: string): Promise<string | { refusal: strin
   )
   if (size === 0) return { refusal: `screenshot: ${path} is not a file.` }
   if (size > PICTURE_MAX_BYTES) return { refusal: 'screenshot: the picture is larger than 10 MB.' }
-  const handle = await open(path)
   try {
-    const { buffer } = await handle.read({ buffer: Buffer.alloc(4), position: 0 })
-    const picture = PICTURES.find(({ magic }) => magic.every((byte, index) => buffer[index] === byte))
-
-    return picture?.extension ?? { refusal: `screenshot: ${path} is not a PNG or a JPEG.` }
-  } finally {
-    await handle.close()
-  }
-}
-
-const directionId = (stop: StopEvent, host: string) => hash([host, stop.session, stop.decision, stop.raisedAt])
-
-// One direction check for each epic: the exclusive creation of one file, which the share serialises between machines.
-async function claimDirection(directory: string, stop: StopEvent, host: string): Promise<string | null> {
-  const path = join(directory, 'direction.json')
-  const id = directionId(stop, host)
-  try {
-    const handle = await open(path, 'wx')
+    const handle = await open(path)
     try {
-      await handle.writeFile(JSON.stringify({ id, decision: stop.decision, session: stop.session }))
+      const { buffer } = await handle.read({ buffer: Buffer.alloc(4), position: 0 })
+      const picture = PICTURES.find(({ magic }) => magic.every((byte, index) => buffer[index] === byte))
+
+      return picture?.extension ?? { refusal: `screenshot: ${path} is not a PNG or a JPEG.` }
     } finally {
       await handle.close()
     }
-
-    return null
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    return { refusal: `screenshot: ${path} cannot be read (${(error as NodeJS.ErrnoException).code}).` }
   }
-  const holder = await readFile(path, 'utf8').then(JSON.parse).catch(() => null)
-  if (holder?.id === id) return null
-
-  return (
-    `${holder ? `${holder.decision} of ${holder.session}` : 'Another decision'} is the direction check of this epic, ` +
-    'and an epic gets one. If the plan now goes against its ruling, raise that with stop "f". Otherwise act and log.'
-  )
 }
 
-async function writeEntry(root: string, host: string, { epic, record, isRetry }: Entry) {
+type Holder = { uid: string; decision: string; session: string }
+
+// Whether the direction check `uid` was withdrawn before a ruling.
+async function isReleased(directory: string, uid: string): Promise<boolean> {
+  const { records } = await readRecords(directory)
+  const events = records.flatMap(record => (record.type === 'stop' && record.uid === uid ? [record.event] : []))
+
+  return events.includes('withdrawn') && !events.includes('ruled')
+}
+
+const readJson = (path: string) => readFile(path, 'utf8').then(JSON.parse)
+
+// One direction check for each epic: `directions/<n>` names the holder, and only one writer can make the next number.
+async function claimDirection(directory: string, { uid, decision, session }: StopEvent): Promise<string | null> {
+  const claims = join(directory, 'directions')
+  await mkdir(claims, { recursive: true })
+  for (;;) {
+    const last = Math.max(0, ...(await list(claims)).map(Number).filter(Number.isInteger))
+    if (last > 0) {
+      const holder: Holder | null = await readJson(join(claims, String(last))).catch(() => null)
+      if (holder?.uid === uid) return null
+      // A claim's file appears before its content. One that stays empty is from a writer that stopped.
+      const isFree = holder === null ? (await ageOf(claims, String(last))) > HOLD_MS : await isReleased(directory, holder.uid)
+      if (!isFree) {
+        return (
+          `${holder ? `${holder.decision} of ${holder.session}` : 'Another decision'} is the direction check of this epic, ` +
+          'and an epic gets one. If the plan now goes against its ruling, raise that with stop "f". Otherwise act and log.'
+        )
+      }
+    }
+    if (await createOnce(join(claims, String(last + 1)), JSON.stringify({ uid, decision, session }))) return null
+  }
+}
+
+async function writeEntry(root: string, host: string, { epic, record: input, isRetry }: Entry): Promise<Omit<Outcome, 'key'>> {
+  if (!isEpic(epic)) return { refusal: EPIC_HELP, problem: null, isNewEpic: false }
   const directory = acted(root, epic)
   const isNewEpic = !(await exists(join(root, epic)))
-  const id = recordId(record, host)
+  const refuse = (refusal: string) => ({ refusal, problem: null, isNewEpic })
+  const record = parseRecord(input)
+  if ('error' in record) return refuse(record.error)
+  const id = recordId(record)
   let body: LogRecord & { shot?: string } = record
 
   if (record.type === 'line' && record.screenshot !== undefined) {
     const { screenshot, ...line } = record
     const extension = await pictureExtension(screenshot)
     if (typeof extension !== 'string') {
-      if (!isRetry) return { refusal: extension.refusal, isNewEpic }
+      if (!isRetry) return refuse(extension.refusal)
       body = { ...line, noScreenshot: 'The picture was gone when the share came back.' }
     } else {
-      const shots = join(directory, 'shots')
       const shot = `${id}${extension}`
-      await mkdir(shots, { recursive: true })
-      if (!(await exists(join(shots, shot)))) {
-        const temporary = join(shots, temporaryName(shot))
-        await copyFile(screenshot, temporary)
-        await rename(temporary, join(shots, shot))
-      }
+      await mkdir(join(directory, 'shots'), { recursive: true })
+      await placeOnce(join(directory, 'shots'), shot, temporary => copyFile(screenshot, temporary))
       body = { ...line, shot }
     }
   }
-  if (record.type === 'ruling' && !(await exists(join(directory, 'numbers', record.line.slice(1)))) && !isRetry) {
-    return { refusal: `${record.line} is not a line of ${epic}.`, isNewEpic }
+  if (record.type === 'ruling' && !isRetry && !(await readNumbers(root, epic)).has(Number(record.line.slice(1)))) {
+    return refuse(`${record.line} is not a line of ${epic}.`)
   }
   await mkdir(directory, { recursive: true })
   if (record.type === 'stop' && record.event === 'raised' && record.stop === 'direction') {
-    const refusal = await claimDirection(directory, record, host)
-    if (refusal !== null && !isRetry) return { refusal, isNewEpic }
+    const refusal = await claimDirection(directory, record)
+    if (refusal !== null && !isRetry) return refuse(refusal)
   }
   await writeOnce(directory, `${record.type}-${id}.json`, JSON.stringify({ id, host, ...body }))
 
-  return { refusal: null, isNewEpic }
+  return { refusal: null, problem: null, isNewEpic }
+}
+
+// The epic is not a possible directory: a file has its name, or the name is too long. No later try can write the record.
+const WRONG_PATH = ['ENOTDIR', 'EEXIST', 'ENAMETOOLONG']
+
+function failed(error: NodeJS.ErrnoException, { epic }: Entry): Omit<Outcome, 'key'> {
+  const { code, message } = error
+  if (code !== undefined && WRONG_PATH.includes(code)) {
+    return { refusal: `${epic} cannot be a directory of the log (${code}). ${EPIC_HELP}`, problem: null, isNewEpic: false }
+  }
+
+  return { refusal: null, problem: `${message}.`, isNewEpic: false }
 }
 
 export async function writeEntries(root: string, entries: Entry[], host = hostname()): Promise<Outcome[]> {
   await requireShare(root)
   const outcomes: Outcome[] = []
-  for (const entry of entries) outcomes.push({ key: entry.key, ...(await writeEntry(root, host, entry)) })
+  for (const entry of entries) {
+    const outcome = await writeEntry(root, host, entry).catch(error => failed(error, entry))
+    outcomes.push({ key: entry.key, ...outcome })
+  }
 
   return outcomes
 }
@@ -197,113 +266,139 @@ const list = (directory: string) =>
     throw error
   })
 
-const NUMBER_WAIT_MS = 2000
-
-// A number file appears before its content. One that stays empty is from a writer that stopped: the number stays unused.
-async function readNumber(path: string): Promise<string | null> {
-  for (;;) {
-    const id = await readFile(path, 'utf8').catch(() => '')
-    if (id !== '') return id
-    const { mtimeMs } = await stat(path)
-    if (Date.now() - mtimeMs > NUMBER_WAIT_MS) return null
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-}
-
+// The numbers that a digest gave. A number file that is empty is from a digest that stopped: its number stays unused.
 export async function readNumbers(root: string, epic: string): Promise<Map<number, string>> {
   const directory = join(acted(root, epic), 'numbers')
   const names = (await list(directory)).filter(name => /^\d+$/.test(name))
-  const found = await readAll(names, async name => [Number(name), await readNumber(join(directory, name))] as const)
+  const found = await readAll(names, async name => [Number(name), await readFile(join(directory, name), 'utf8')] as const)
   const byLine = new Map<string, number>()
   for (const [number, id] of found) {
-    if (id !== null && number < (byLine.get(id) ?? Infinity)) byLine.set(id, number)
+    if (id !== '' && number < (byLine.get(id) ?? Infinity)) byLine.set(id, number)
   }
 
   return new Map([...byLine].map(([id, number]) => [number, id]))
 }
 
-const RECORD = /^(line|stop|ruling|build|published)-[0-9a-f]+\.json$/
+const RECORD = /^(line|stop|ruling)-([0-9a-f]{16})\.json$/
+const SHOT = /^[0-9a-f]{16}\.(png|jpg)$/
+
+// A file of the share is data: another machine wrote it. A record with a field that is not of its type is no record.
+function parseStored(name: string, stored: Record<string, unknown>): StoredLine | StoredStop | StoredRuling | null {
+  const { id, host, shot } = stored
+  const [, type, fileId] = RECORD.exec(name)!
+  if (stored.type !== type || id !== fileId || typeof host !== 'string') return null
+  if (shot !== undefined && !(typeof shot === 'string' && SHOT.test(shot))) return null
+  const record = parseRecord(shot === undefined ? stored : { ...stored, screenshot: shot })
+  if ('error' in record) return null
+  if (record.type !== 'line') return { ...record, id: fileId!, host }
+  const { screenshot: _, ...line } = record
+
+  return { ...line, id: fileId!, host, ...(shot === undefined ? {} : { shot }) }
+}
+
+async function readRecords(directory: string) {
+  const names = (await list(directory)).filter(name => /^(line|stop|ruling)-.*\.json$/.test(name))
+  const found = await readAll(names, async name => ({
+    name,
+    record: RECORD.test(name) ? await readJson(join(directory, name)).then(stored => parseStored(name, stored)).catch(() => null) : null,
+  }))
+
+  return {
+    records: found.flatMap(({ record }) => (record === null ? [] : [record])),
+    damaged: found.filter(({ record }) => record === null).map(({ name }) => name).sort(),
+  }
+}
+
+const isIds = (value: unknown): value is string[] => Array.isArray(value) && value.every(id => typeof id === 'string')
+
+async function readEnd(path: string): Promise<RunEnd | null> {
+  const end = (await readJson(path).catch(() => null)) as RunEnd | null
+
+  return end && isIds(end.lines) && isIds(end.rulings) && Number.isInteger(end.latest) ? end : null
+}
+
+async function readRuns(directory: string): Promise<Run[]> {
+  const names = await list(directory)
+  const numbers = names.filter(name => /^\d+$/.test(name)).map(Number)
+
+  return readAll(numbers.map(String), async name => {
+    // A run's file appears before its content.
+    const { at, holdMs } = await readJson(join(directory, name)).catch(() => ({}))
+    const end = names.includes(`${name}-end.json`) ? await readEnd(join(directory, `${name}-end.json`)) : null
+
+    return { number: Number(name), at: isTime(at) ? at : 0, holdMs: isTime(holdMs) ? holdMs : HOLD_MS, end }
+  }).then(runs => runs.sort((left, right) => left.number - right.number))
+}
+
+const runsOf = (root: string, epic: string) => join(acted(root, epic), 'digests')
 
 export async function readEpic(root: string, epic: string): Promise<Epic> {
   await requireShare(root)
-  const directory = acted(root, epic)
-  const names = (await list(directory)).filter(name => RECORD.test(name))
-  const damaged: string[] = []
-  const records = await readAll(names, name =>
-    readFile(join(directory, name), 'utf8')
-      .then(JSON.parse)
-      .catch(() => {
-        damaged.push(name)
-
-        return null
-      }),
-  )
-  const of = <T>(type: string) =>
-    records.filter(record => record?.type === type).sort((left, right) => left.at - right.at) as T[]
+  const { records, damaged } = await readRecords(acted(root, epic))
+  const of = <T>(type: LogRecord['type']) =>
+    records.filter(record => record.type === type).sort((left, right) => left.at - right.at) as T[]
 
   return {
     lines: of<StoredLine>('line'),
     stops: of<StoredStop>('stop'),
     rulings: of<StoredRuling>('ruling'),
-    builds: of<Build>('build'),
-    published: of<Published>('published'),
+    runs: await readRuns(runsOf(root, epic)),
     numbers: await readNumbers(root, epic),
-    damaged: damaged.sort(),
+    damaged,
   }
 }
 
-// Gives each line without a number the next free one, in the given order. Two digests at once share the numbers: the
-// exclusive creation of the number's file decides who gets it.
+// Gives each line without a number the next free one, in the given order. Only the digest that holds the epic calls it.
 export async function giveNumbers(root: string, epic: string, lineIds: string[]): Promise<Map<number, string>> {
   const directory = join(acted(root, epic), 'numbers')
   await mkdir(directory, { recursive: true })
-  for (;;) {
-    const numbers = await readNumbers(root, epic)
-    const numbered = new Set(numbers.values())
-    const rest = lineIds.filter(id => !numbered.has(id))
-    if (rest.length === 0) return numbers
-    const taken = (await list(directory)).map(Number).filter(Number.isInteger)
-    let next = Math.max(0, ...taken) + 1
-    try {
-      for (const id of rest) {
-        const handle = await open(join(directory, String(next)), 'wx')
-        try {
-          await handle.writeFile(id)
-        } finally {
-          await handle.close()
-        }
-        next += 1
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-    }
+  const numbers = await readNumbers(root, epic)
+  const numbered = new Set(numbers.values())
+  let next = Math.max(0, ...(await list(directory)).map(Number).filter(Number.isInteger))
+  for (const id of lineIds.filter(candidate => !numbered.has(candidate))) {
+    do next += 1
+    while (!(await createOnce(join(directory, String(next)), id)))
+    numbers.set(next, id)
   }
+
+  return numbers
 }
 
-export async function recordBuild(root: string, epic: string, build: Omit<Build, 'type' | 'build'>): Promise<string> {
-  const token = randomBytes(4).toString('hex')
-  const directory = acted(root, epic)
+// Starts a digest, or gives null while another one holds the epic. Only one process can make the next number, so two
+// digests never number, build, publish and mark at once.
+export async function startRun(root: string, epic: string): Promise<number | null> {
+  const directory = runsOf(root, epic)
   await mkdir(directory, { recursive: true })
-  await writeOnce(directory, `build-${token}.json`, JSON.stringify({ type: 'build', build: token, ...build }))
+  const last = (await readRuns(directory)).at(-1)
+  if (last && last.end === null && (await ageOf(directory, String(last.number))) < last.holdMs) return null
+  const number = (last?.number ?? 0) + 1
 
-  return token
+  return (await createOnce(join(directory, String(number)), JSON.stringify({ at: Date.now(), holdMs: HOLD_MS }))) ? number : null
 }
 
-export async function markPublished(root: string, epic: string, build: string, at: number): Promise<boolean> {
+// False: a later run took the epic, as after the sleep of this machine. The live page can then be the older one of the
+// two, so this end is a failure, and the next digest publishes again.
+export async function endRun(root: string, epic: string, number: number, end: Omit<RunEnd, 'latest'>): Promise<boolean> {
   await requireShare(root)
-  const directory = acted(root, epic)
-  if (!/^[0-9a-f]{8}$/.test(build) || !(await exists(join(directory, `build-${build}.json`)))) return false
-  await writeOnce(directory, `published-${build}.json`, JSON.stringify({ type: 'published', build, at }))
+  const directory = runsOf(root, epic)
+  const latest = (await readRuns(directory)).at(-1)!.number
+  const outcome = end.outcome === 'published' && latest !== number ? 'failed' : end.outcome
+  await writeOnce(directory, `${number}-end.json`, JSON.stringify({ ...end, outcome, latest }))
 
-  return true
+  return latest === number
 }
 
-// The latest event of each decision, with the time of its raise.
-export function currentStops(stops: StoredStop[]): StoredStop[] {
-  const latest = new Map<string, StoredStop>()
-  for (const stop of stops) latest.set(directionId(stop, stop.host), stop)
+const RANK: Record<StopEvent['event'], number> = { raised: 0, updated: 1, ruled: 2, withdrawn: 2 }
 
-  return [...latest.values()]
+// The last event of each decision, by the order that events have and then by time: the clock of a machine can step back.
+export function currentStops(stops: StoredStop[]): StoredStop[] {
+  const last = new Map<string, StoredStop>()
+  for (const stop of stops) {
+    const other = last.get(stop.uid)
+    if (!other || (RANK[stop.event] - RANK[other.event] || stop.at - other.at) > 0) last.set(stop.uid, stop)
+  }
+
+  return [...last.values()]
 }
 
 export const isOpen = (stop: StopEvent) => stop.event === 'raised' || stop.event === 'updated'
@@ -316,6 +411,7 @@ export const stateHash = (epic: Epic) =>
       .filter(isOpen)
       .map(stop => stop.id)
       .sort(),
+    raisesByClause(epic.stops),
   ])
 
 export const raisesByClause = (stops: StoredStop[]): [words: string, count: number][] => {

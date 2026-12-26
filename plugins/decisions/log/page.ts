@@ -1,7 +1,7 @@
 import type { Alarm } from '../types/index.d.ts'
-import { KINDS, LIKELY_KINDS, stopWords } from './contract.ts'
+import { KINDS, LIKELY_KINDS, isUrl, plural, stopWords } from './contract.ts'
 import { currentStops, isOpen, raisesByClause } from './store.ts'
-import type { Build, Epic, StoredLine, StoredRuling, StoredStop } from './store.ts'
+import type { Epic, Run, StoredLine, StoredRuling, StoredStop } from './store.ts'
 
 const ALARM_WORDS: Record<Alarm, string> = { waiver: 'Owner waiver.', drift: 'Drift.', eval: 'Evals.' }
 const PASSED_AS_LIKELY = -1
@@ -29,10 +29,12 @@ export const inOrder = ({ red, likely, routine }: Groups) => [...red, ...likely,
 export type Digest = { number: number; at: number; lines: StoredLine[] }
 
 // The published digests, oldest first, each with the lines that it showed first; and the lines that none has shown.
+const publishedRuns = (epic: Epic) => epic.runs.filter(run => run.end?.outcome === 'published')
+
 export function splitDigests(epic: Epic): { earlier: Digest[]; fresh: StoredLine[] } {
   const shown = new Set<string>()
-  const earlier = epic.published.map(({ build, at }, index) => {
-    const ids = new Set(epic.builds.find(candidate => candidate.build === build)?.lines ?? [])
+  const earlier = publishedRuns(epic).map(({ at, end }, index) => {
+    const ids = new Set(end!.lines)
     const lines = epic.lines.filter(line => ids.has(line.id) && !shown.has(line.id))
     for (const line of lines) shown.add(line.id)
 
@@ -42,13 +44,36 @@ export function splitDigests(epic: Epic): { earlier: Digest[]; fresh: StoredLine
   return { earlier, fresh: epic.lines.filter(line => !shown.has(line.id)) }
 }
 
-export const lastPublished = (epic: Epic): Build | undefined =>
-  epic.builds.find(({ build }) => build === epic.published.at(-1)?.build)
+// The run that touched the live page last. One that ended after a later run had started comes after that run.
+export const lastShown = (epic: Epic): Run | undefined =>
+  epic.runs
+    .filter(({ end }) => end !== null && end.outcome !== 'unchanged')
+    .toSorted((left, right) => left.end!.latest - right.end!.latest || right.number - left.number)
+    .at(-1)
+
+const lineRulings = (epic: Epic) =>
+  new Map(epic.rulings.map(ruling => [epic.numbers.get(Number(ruling.line.slice(1))), ruling]))
+
+export function newRulings(epic: Epic): StoredRuling[] {
+  const shown = new Set(publishedRuns(epic).flatMap(run => run.end!.rulings))
+
+  return epic.rulings.filter(ruling => !shown.has(ruling.id))
+}
+
+// The IDs of the lines that the person has not seen in this form: the new ones, and those with a new ruling. Only these
+// have their pictures, so a page does not grow with its epic.
+export function newsOf(epic: Epic): Set<string> {
+  const fresh = new Set(splitDigests(epic).fresh)
+  const rulings = new Set(newRulings(epic))
+  const rulingOf = lineRulings(epic)
+  const isNews = (line: StoredLine) => fresh.has(line) || rulings.has(rulingOf.get(line.id)!)
+
+  return new Set(epic.lines.filter(isNews).map(line => line.id))
+}
 
 const ENTITIES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 const escape = (text: string) => text.replace(/[&<>"']/g, character => ENTITIES[character]!)
 
-const isUrl = (text: string) => /^https?:\/\/\S+$/.test(text)
 const reference = (text: string) =>
   isUrl(text) ? `<a href="${escape(text)}">${escape(text.replace(/^https?:\/\//, ''))}</a>` : escape(text)
 
@@ -57,31 +82,29 @@ export const dateTime = (at: number) =>
     .format(at)
     .replace(' at ', ', ')
 
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
-
 const STYLE = `*{box-sizing:border-box}:root{color-scheme:light dark;--plane:light-dark(#f9f9f9,#0b0b0b);--surface:light-dark(#fff,#191919);--ink:light-dark(#191919,#efefef);--ink2:light-dark(#666,#9c9c9c);--grid:light-dark(#e7e7e7,#303030);--accent:light-dark(#1f6fc9,#4a9df0);--crit:light-dark(#c93030,#eb6263);--wash:light-dark(#edf5fd,#16202b)}
 body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--plane);color:var(--ink);overflow-wrap:anywhere}
 main{max-width:720px;margin:0 auto;padding:24px 14px 64px}h1{font-size:25px;line-height:1.2;margin:0 0 6px}
 p{margin:0 0 6px;color:var(--ink2);font-size:14px}
 h2{margin:0;padding:18px 16px 6px;font-size:12px;color:var(--ink2);text-transform:uppercase;letter-spacing:.06em}
 section,details{background:var(--surface);border:1px solid var(--grid);border-radius:10px;overflow:hidden;margin-top:16px}
-article{display:grid;grid-template-columns:36px minmax(0,1fr);gap:4px 10px;padding:12px 16px;border-top:1px solid var(--grid)}
-h2+article{border-top:0}article>span{color:var(--ink2);font-variant-numeric:tabular-nums}
+article{display:grid;grid-template-columns:minmax(36px,auto) minmax(0,1fr);gap:4px 10px;padding:12px 16px;border-top:1px solid var(--grid)}
+h2+article{border-top:0}article>span{white-space:nowrap;color:var(--ink2);font-variant-numeric:tabular-nums}
 article img{display:block;grid-column:1/-1;max-width:100%;max-height:440px;border-radius:6px;border:1px solid var(--grid);margin-bottom:6px}
 strong{font-weight:600}small{display:block;color:var(--ink2);font-size:13.5px;margin-top:2px}small.undo{color:var(--ink)}
 .red{border-left:3px solid var(--crit)}.red b{color:var(--crit)}.changed{background:var(--wash)}.changed s{color:var(--ink2)}
 .changed em{color:var(--accent);font-style:normal;font-weight:600}a{color:var(--accent)}
 summary{padding:12px 16px;cursor:pointer;color:var(--ink2);font-size:14px}`
 
-type Context = { numberOf: Map<string, number>; rulingOf: Map<number, StoredRuling> }
+type Context = { numberOf: Map<string, number>; rulingOf: Map<string | undefined, StoredRuling>; news: Set<string> }
 
-function lineHtml(line: StoredLine, { numberOf, rulingOf }: Context): string {
+function lineHtml(line: StoredLine, { numberOf, rulingOf, news }: Context): string {
   const number = numberOf.get(line.id)!
-  const ruling = rulingOf.get(number)
+  const ruling = rulingOf.get(line.id)
   const classes = [line.alarm && 'red', ruling && 'changed'].filter(Boolean).join(' ')
   const alarm = line.alarm ? `<b>${ALARM_WORDS[line.alarm]}</b> ` : ''
   const did = `${alarm}<strong>${escape(line.did)}</strong>`
-  const picture = line.shot ? `<img src="shots/${escape(line.shot)}" alt="Screenshot of L${number}" loading="lazy">` : ''
+  const picture = line.shot && news.has(line.id) ? `<img src="shots/${escape(line.shot)}" alt="Screenshot of L${number}" loading="lazy">` : ''
 
   return [
     `<article id="L${number}"${classes ? ` class="${classes}"` : ''}>`,
@@ -109,11 +132,11 @@ const section = (heading: string, rows: string[]) =>
 export function pageHtml(name: string, epic: Epic, at: number): string {
   const { earlier, fresh } = splitDigests(epic)
   const groups = groupLines(fresh)
-  const rulingOf = new Map(epic.rulings.map(ruling => [Number(ruling.line.slice(1)), ruling]))
-  const context: Context = { numberOf: new Map([...epic.numbers].map(([number, id]) => [id, number])), rulingOf }
+  const rulingOf = lineRulings(epic)
+  const news = newsOf(epic)
+  const context: Context = { numberOf: new Map([...epic.numbers].map(([number, id]) => [id, number])), rulingOf, news }
   const row = (line: StoredLine) => lineHtml(line, context)
   const open = currentStops(epic.stops).filter(isOpen)
-  const previous = earlier.at(-1)
   const example = inOrder(groups)[0]
   const raises = raisesByClause(epic.stops)
   const counts = [
@@ -130,10 +153,11 @@ export function pageHtml(name: string, epic: Epic, at: number): string {
     section('Open stops', open.map(stopHtml)),
   ].join('')
 
-  const folded = earlier.toReversed().map(({ number, at: publishedAt, lines }) => {
+  const shown = earlier.filter(({ lines }) => lines.length > 0).toReversed()
+  const folded = shown.map(({ number, at: publishedAt, lines }) => {
     const rows = inOrder(groupLines(lines))
-    const changed = rows.filter(line => rulingOf.has(context.numberOf.get(line.id)!))
-    const isNews = changed.some(line => rulingOf.get(context.numberOf.get(line.id)!)!.at > previous!.at)
+    const changed = rows.filter(line => rulingOf.has(line.id))
+    const isNews = rows.some(line => news.has(line.id))
     const summary = [`Digest ${number}`, dateTime(publishedAt), plural(lines.length, 'line')]
     if (changed.length > 0) summary.push(`${changed.length} changed by you`)
 

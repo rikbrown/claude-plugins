@@ -2,7 +2,8 @@ import type { EngineInterface } from 'claude-code'
 
 import { EPIC_HELP } from '../log/contract.ts'
 import type { Decision } from '../types'
-import { DIGEST_TIMEOUT_MS, baseName, flush, runLog } from './epicLog'
+import { baseName, flush, runLog } from './epicLog'
+import type { Flushed } from './epicLog'
 import {
   apply,
   enqueue,
@@ -15,9 +16,9 @@ import {
   rulingText,
   splitRulings,
   stopEntries,
-  unraise,
+  takeBack,
 } from './ledger'
-import type { ChangeRequest, DigestRequest, ListQuery, LogRequest } from './ledger'
+import type { ChangeRequest, ListQuery, LogEntry, LogRequest } from './ledger'
 import { change, load, storeKey } from './ledgerStore'
 import { openPane } from './navigation'
 
@@ -32,15 +33,27 @@ async function common($: EngineInterface) {
 
 const join = (sentences: (string | null)[]) => sentences.filter(Boolean).join(' ')
 
-export async function answerList($: EngineInterface, query: ListQuery): Promise<Answer> {
+type Epics = { before: string | null; after: string | null }
+
+// Writes the records of a call. A log that refuses all of them also takes back what the call did to the ledger.
+async function send($: EngineInterface, call: Call, entries: LogEntry[], raised: string[], epic: Epics): Promise<Flushed & { isRefused: boolean }> {
+  const written = await flush($, await storeKey($), call.id)
+  const isRefused = entries.length > 0 && written.refusals.size === entries.length
+  if (isRefused) await change($, stored => ({ ledger: takeBack(stored, raised, epic) }))
+
+  return { ...written, isRefused }
+}
+
+export async function answerList($: EngineInterface, { epic: named, ...query }: ListQuery): Promise<Answer> {
   const ledger = await load($)
   if (query.ids === null) return { result: listText(ledger, query) }
   const lines = query.ids.filter(id => id.startsWith('L'))
   const decisions = query.ids.filter(id => !id.startsWith('L'))
+  const epic = named ?? ledger.epic
   const parts = decisions.length === 0 ? [] : [listText(ledger, { ...query, ids: decisions })]
-  if (lines.length > 0 && ledger.epic === null) return { deny: `${lines.join(', ')}: the epic is not known. ${EPIC_HELP}` }
+  if (lines.length > 0 && epic === null) return { deny: `${lines.join(', ')}: the epic is not known. ${EPIC_HELP}` }
   if (lines.length > 0) {
-    const ran = await runLog($, ['show', '--epic', ledger.epic!, ...lines])
+    const ran = await runLog($, ['show', '--epic', epic!, ...lines])
     parts.push('problem' in ran ? `${lines.join(', ')}: ${ran.problem}` : ran.stdout)
   }
 
@@ -50,17 +63,18 @@ export async function answerList($: EngineInterface, query: ListQuery): Promise<
 export async function answerLog($: EngineInterface, request: LogRequest, call: Call): Promise<Answer> {
   const parsed = parseLines(request, await common($))
   if ('error' in parsed) return { deny: parsed.error }
-  const kept = await change<{ epic: string; before: string | null }>($, stored => {
+  const kept = await change<{ epic: string; before: string | null; entries: LogEntry[] }>($, stored => {
     const epic = request.epic ?? stored.epic
     if (epic === null) return { error: `Not logged: the epic is not known. ${EPIC_HELP}` }
     const entries = parsed.lines.map(record => ({ epic, record }))
 
-    return { ledger: enqueue({ ...stored, epic }, call.id, entries), epic, before: stored.epic }
+    return { ledger: enqueue({ ...stored, epic }, call.id, entries), epic, before: stored.epic, entries }
   })
   if ('error' in kept) return { deny: kept.error }
-  const written = await flush($, await storeKey($), call.id)
-  const logged = loggedText(kept.epic, parsed.lines.length, written)
-  const moved = movedText(kept.before, kept.epic)
+  const { epic, before, entries } = kept
+  const written = await send($, call, entries, [], { before, after: epic })
+  const logged = loggedText(epic, entries.length, written)
+  const moved = written.isRefused ? null : movedText(before, epic)
 
   return 'result' in logged ? { result: join([logged.result, moved]) } : { deny: join([logged.deny, moved]) }
 }
@@ -71,7 +85,7 @@ export async function answerChange($: EngineInterface, request: ChangeRequest, c
   const split = action === 'rule' ? splitRulings(request.items, { at, session }) : { rulings: [], rest: request.items }
   if ('error' in split) return { deny: split.error }
   const { rulings, rest } = split
-  const changed = await change<{ touched: Decision[]; epic: string | null; before: string | null }>($, stored => {
+  const changed = await change<{ touched: Decision[]; epic: string | null; before: string | null; entries: LogEntry[] }>($, stored => {
     const applied =
       rulings.length > 0 && rest.length === 0
         ? { ledger: { ...stored, epic: request.epic ?? stored.epic }, touched: [] }
@@ -84,38 +98,22 @@ export async function answerChange($: EngineInterface, request: ChangeRequest, c
       ...rulings.map(record => ({ epic: epic!, record })),
     ]
 
-    return { ledger: enqueue(applied.ledger, call.id, entries), touched: applied.touched, epic, before: stored.epic }
+    return { ledger: enqueue(applied.ledger, call.id, entries), touched: applied.touched, epic, before: stored.epic, entries }
   })
   if ('error' in changed) return { deny: changed.error }
 
-  const { touched, epic, before } = changed
-  const written = await flush($, await storeKey($), call.id)
+  const { touched, epic, before, entries } = changed
+  const raised = action === 'raise' ? touched.map(decision => decision.id) : []
+  const written = await send($, call, entries, raised, { before, after: epic })
   const refusals = [...written.refusals.values()].join(' ')
-  if (refusals !== '' && action === 'raise') {
-    const ids = touched.map(decision => decision.id)
-    await change($, stored => ({ ledger: unraise(stored, ids) }))
+  const place = epic === null ? null : placeText(epic, written)
+  if (written.isRefused && action === 'raise') return { deny: join([`Not raised: ${refusals}`, place]) }
 
-    return { deny: `Not raised: ${refusals}` }
-  }
-  const done = touched.length === 0 ? null : resultText(action, touched)
-  if (refusals !== '') return { deny: join([done, `Not recorded: ${refusals}`]) }
+  const firstRuling = entries.length - rulings.length
+  const recorded = rulings.filter((_, index) => !written.refusals.has(firstRuling + index))
+  const done = [touched.length === 0 ? null : resultText(action, touched), recorded.length === 0 ? null : rulingText(recorded)]
+  if (refusals !== '') return { deny: join([...done, `Not in the log: ${refusals}`, place]) }
   if (action === 'raise') await openPane($, false)
 
-  return { result: join([done, rulings.length === 0 ? null : rulingText(rulings), epic && placeText(epic, written), movedText(before, epic)]) }
-}
-
-export async function answerDigest($: EngineInterface, { epic: named, published }: DigestRequest): Promise<Answer> {
-  const kept = await change<{ epic: string }>($, stored => {
-    const epic = named ?? stored.epic
-    if (epic === null) return { error: `No digest: the epic is not known. ${EPIC_HELP}` }
-
-    return { ledger: { ...stored, epic }, epic }
-  })
-  if ('error' in kept) return { deny: kept.error }
-  const written = await flush($, await storeKey($), null)
-  const args = ['digest', '--epic', kept.epic, ...(published === null ? [] : ['--published', published])]
-  const ran = await runLog($, args, '', DIGEST_TIMEOUT_MS)
-  if ('problem' in ran) return { deny: `No digest: ${ran.problem}` }
-
-  return { result: [ran.stdout, placeText(kept.epic, written)].filter(Boolean).join('\n') }
+  return { result: join([...done, place, movedText(before, epic)]) }
 }

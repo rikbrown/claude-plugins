@@ -1,17 +1,20 @@
 import { atom, read, update } from 'claude-code'
 import type { On, RenderElement } from 'claude-code'
 
-import { STOPS, normaliseLineId } from '../log/contract.ts'
-import type { Decision, Reply } from '../types'
+import { isStop, normaliseLineId } from '../log/contract.ts'
+import type { Decision, DecisionOption, Reply } from '../types'
 import { MARKS, PANE, REPLY_COLOR } from './constants'
 import { TOOL } from './decisionHooks'
 import { EMPTY_LEDGER, clauseText, normaliseId, optionName, parseRequest, recommendationText } from './ledger'
-import type { Item } from './ledger'
 import { jump, jumpToReply, show, showReplies, toast } from './navigation'
 import { EMPTY_REPLIES, replyTitle } from './replies'
 import { truncate } from './text'
 
 const PANE_PAD_X = 1
+// The fields of a call that the tool took: it denies any other type, and a denied call has no card.
+type CardItem = { [field in 'id' | 'title' | 'body' | 'recommendation' | 'ruling' | 'stop' | 'because' | 'page']?: string } & {
+  options?: DecisionOption[]
+}
 const TITLE_COLOR = '#ffffff'
 
 // The engine reads an atom only from a const of the file that uses it.
@@ -27,9 +30,6 @@ export function registerDecisionViews(on: On) {
     const request = parseRequest((e.props.input ?? {}) as Record<string, unknown>)
     if ('error' in request || request.action === 'list') return next(e)
     const { Box, Text, Markdown } = $.ui.resolve(e)
-    if (request.action === 'digest') {
-      return <Text dimColor>· {request.published === null ? 'digest of the log' : `digest ${request.published} published`}</Text>
-    }
     if (request.action === 'log') {
       return (
         <Box flexDirection="column">
@@ -44,7 +44,7 @@ export function registerDecisionViews(on: On) {
     const value = await read($, ledger)
     const raised = value.decisions.filter(decision => decision.mentions[0] === e.props.tool_use_id)
 
-    const card = (item: Item, index: number) => {
+    const card = (item: CardItem, index: number) => {
       const id = request.action === 'raise' ? (raised[index]?.id ?? 'D…') : (normaliseId(item.id ?? '') ?? normaliseLineId(item.id ?? '') ?? '?')
       if (request.action === 'rule' || request.action === 'withdraw') {
         const mark = request.action === 'rule' ? MARKS.ruled : MARKS.withdrawn
@@ -61,7 +61,7 @@ export function registerDecisionViews(on: On) {
       }
       const decision = { id, options: item.options ?? [], recommendation: item.recommendation ?? null } as Decision
       const { stop, because, page = null } = item
-      const clause = stop && because && STOPS.includes(stop) ? clauseText({ stop, because, page }) : null
+      const clause = because && isStop(stop) ? clauseText({ stop, because, page }) : null
 
       return (
         <Box flexDirection="column" marginBottom={1}>
@@ -97,7 +97,7 @@ export function registerDecisionViews(on: On) {
       )
     }
 
-    return <Box flexDirection="column">{request.items.map(card)}</Box>
+    return <Box flexDirection="column">{(request.items as CardItem[]).map(card)}</Box>
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

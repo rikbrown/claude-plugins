@@ -1,22 +1,25 @@
 // Shared by the mod and by the command `bin/decisions-log`: no Node import here, and no engine import.
 
-import type { Alarm, Common, Kind, LogLine, LogRecord, Stop } from '../types/index.d.ts'
+import type { Alarm, Common, Kind, LineRuling, LogLine, LogRecord, Stop, StopEvent } from '../types/index.d.ts'
 
+// `words`: the short name on the card and the digest, and in the notification script of the person.
 export const CLAUSES = [
-  { key: 'a', words: 'users outside the staff', test: 'reaches users outside the staff, or widens a gate beyond the staff' },
-  { key: 'b', words: 'production data', test: 'destroys production data, or is a migration that cannot be reversed' },
-  { key: 'c', words: 'an outward message', test: 'sends a message, a post or a form to a person or a vendor' },
-  { key: 'd', words: 'the budget', test: 'spends above the budget of the run' },
+  { key: 'a', words: 'User rollout', test: 'reaches users outside the staff, or widens a gate beyond the staff' },
+  { key: 'b', words: 'Data loss', test: 'destroys production data, or is a migration that cannot be reversed' },
+  { key: 'c', words: 'Outward message', test: 'sends a message, a post or a form to a person or a vendor' },
+  { key: 'd', words: 'Over budget', test: 'spends above the budget of the run' },
   {
     key: 'e',
-    words: 'privacy, security or legal',
+    words: 'Privacy or security',
     test: 'changes the privacy, security or legal position: tracking, sign-in and tokens, grants across schemas',
   },
-  { key: 'f', words: 'a ruling or the scope', test: 'overturns a ruling of the person, or cuts scope that they asked for' },
+  { key: 'f', words: 'Ruling or scope', test: 'overturns a ruling of the person, or cuts scope that they asked for' },
 ] as const satisfies readonly { key: Stop; words: string; test: string }[]
 
 export const DIRECTION = 'direction' satisfies Stop
-export const STOPS: readonly Stop[] = [...CLAUSES.map(clause => clause.key), DIRECTION]
+const STOPS: readonly unknown[] = [...CLAUSES.map(clause => clause.key), DIRECTION]
+export const STOP_KEYS = STOPS as readonly Stop[]
+export const isStop = (value: unknown): value is Stop => STOPS.includes(value)
 
 export const CLAUSE_TEST = [
   'It is a stop only if the change:',
@@ -53,7 +56,8 @@ export const ALARMS = ['waiver', 'drift', 'eval'] as const satisfies readonly Al
 // A record on its way to the log. `isRetry`: the session already told the model that the record is kept, so a refusal
 // can reach no one.
 export type Entry = { key: string; epic: string; record: LogRecord; isRetry: boolean }
-export type Outcome = { key: string; refusal: string | null; isNewEpic: boolean }
+// `refusal`: why the log never takes the record. `problem`: why it did not take it now.
+export type Outcome = { key: string; refusal: string | null; problem: string | null; isNewEpic: boolean }
 
 export const SHARE_MISSING_EXIT = 75
 
@@ -70,45 +74,127 @@ export function normaliseLineId(raw: string): string | null {
   return match ? `L${Number(match[1])}` : null
 }
 
-const TEXT_FIELDS = ['did', 'why', 'other', 'undo', 'ref'] as const
-const TEXT_MAX = 1000
+export const isUrl = (text: string) => /^https?:\/\/\S+$/.test(text)
+export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
 
+const TEXT_MAX = 1000
+const LIMITS = {
+  did: TEXT_MAX,
+  why: TEXT_MAX,
+  other: TEXT_MAX,
+  undo: TEXT_MAX,
+  ref: TEXT_MAX,
+  noScreenshot: TEXT_MAX,
+  because: TEXT_MAX,
+  recommendation: TEXT_MAX,
+  ruling: 4000,
+  title: 200,
+  body: 20_000,
+  page: 2000,
+  session: 255,
+  uid: 64,
+}
+
+// Why a value is not the text of a field, or null.
+export function textError(field: keyof typeof LIMITS, value: unknown): string | null {
+  if (typeof value !== 'string') return `${field} must be text.`
+  if (value.trim() === '') return `${field} is empty.`
+
+  return value.length > LIMITS[field] ? `${field} has at most ${LIMITS[field]} characters.` : null
+}
+
+const TEXT_FIELDS = ['did', 'why', 'other', 'undo', 'ref'] as const
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== ''
 
 // One line from the model's or the shell's fields, or why it is not one.
 export function parseLine(input: Record<string, unknown>, common: Common): LogLine | { error: string } {
   const missing = TEXT_FIELDS.filter(field => !isText(input[field]))
   if (missing.length > 0) return { error: `a log line needs ${missing.join(', ')}.` }
-  const long = TEXT_FIELDS.find(field => (input[field] as string).length > TEXT_MAX)
-  if (long) return { error: `${long} has at most ${TEXT_MAX} characters.` }
-  if (!(KINDS as readonly unknown[]).includes(input.kind)) return { error: `kind must be one of ${KINDS.join(', ')}.` }
-  if (input.alarm !== undefined && !(ALARMS as readonly unknown[]).includes(input.alarm)) {
+  const { kind, alarm, visible, screenshot, noScreenshot } = input
+  if (!(KINDS as readonly unknown[]).includes(kind)) return { error: `kind must be one of ${KINDS.join(', ')}.` }
+  if (alarm !== undefined && !(ALARMS as readonly unknown[]).includes(alarm)) {
     return { error: `alarm must be one of ${ALARMS.join(', ')}.` }
   }
-  if (typeof input.visible !== 'boolean') {
+  if (typeof visible !== 'boolean') {
     return { error: 'visible must be true or false: does a person see the change on a screen?' }
   }
-  const { screenshot, noScreenshot } = input
-  if (input.visible && isText(screenshot) === isText(noScreenshot)) {
+  if (visible && isText(screenshot) === isText(noScreenshot)) {
     return { error: 'a visible line needs screenshot (the path of a PNG or JPEG) or noScreenshot (why there is none).' }
   }
-  if (!input.visible && (screenshot !== undefined || noScreenshot !== undefined)) {
+  if (!visible && (screenshot !== undefined || noScreenshot !== undefined)) {
     return { error: 'screenshot and noScreenshot go with visible: true.' }
   }
+  const long = [...TEXT_FIELDS, ...(isText(noScreenshot) ? (['noScreenshot'] as const) : [])]
+    .map(field => textError(field, input[field]))
+    .find(error => error !== null)
+  if (long) return { error: long }
   const text = (field: (typeof TEXT_FIELDS)[number]) => (input[field] as string).trim()
 
   return {
     type: 'line',
     ...common,
-    kind: input.kind as Kind,
+    kind: kind as Kind,
     did: text('did'),
     why: text('why'),
     other: text('other'),
     undo: text('undo'),
     ref: text('ref'),
-    visible: input.visible,
+    visible,
     ...(isText(screenshot) ? { screenshot: screenshot.trim() } : {}),
     ...(isText(noScreenshot) ? { noScreenshot: noScreenshot.trim() } : {}),
-    ...(input.alarm === undefined ? {} : { alarm: input.alarm as Alarm }),
+    ...(alarm === undefined ? {} : { alarm: alarm as Alarm }),
+  }
+}
+
+const EVENTS: readonly unknown[] = ['raised', 'updated', 'ruled', 'withdrawn'] satisfies StopEvent['event'][]
+const TIME_MAX = 8.64e15
+export const isTime = (value: unknown): value is number => Number.isSafeInteger(value) && Math.abs(value as number) <= TIME_MAX
+
+function parseStop(input: Record<string, unknown>, common: Common): StopEvent | { error: string } {
+  const { uid, event, decision, raisedAt, stop, because, page, title, recommendation, ruling } = input
+  if (!EVENTS.includes(event)) return { error: 'event is not one of a stop.' }
+  if (typeof decision !== 'string' || !/^D\d{1,9}$/.test(decision)) return { error: 'decision must be an ID, such as D3.' }
+  if (!isTime(raisedAt)) return { error: 'raisedAt must be a time.' }
+  if (!isStop(stop)) return { error: `stop must be one of ${STOPS.join(', ')}.` }
+  if (page !== null && (textError('page', page) !== null || !isUrl(page as string))) return { error: 'page must be a URL.' }
+  const error = [
+    textError('uid', uid),
+    textError('because', because),
+    textError('title', title),
+    recommendation === null ? null : textError('recommendation', recommendation),
+    ruling === null ? null : textError('ruling', ruling),
+  ].find(found => found !== null)
+  if (error) return { error }
+
+  return { type: 'stop', ...common, uid, event, decision, raisedAt, stop, because, page, title, recommendation, ruling } as StopEvent
+}
+
+function parseRuling({ line, ruling }: Record<string, unknown>, common: Common): LineRuling | { error: string } {
+  const id = typeof line === 'string' ? normaliseLineId(line) : null
+  if (id === null) return { error: 'line must be an ID, such as L14.' }
+  const error = textError('ruling', ruling)
+
+  return error === null ? { type: 'ruling', ...common, line: id, ruling: (ruling as string).trim() } : { error }
+}
+
+// A record from outside this process: the tool's, or a file that another machine wrote. The result has the fields of
+// the record only.
+export function parseRecord(input: unknown): LogRecord | { error: string } {
+  if (typeof input !== 'object' || input === null) return { error: 'a record is an object.' }
+  const fields = input as Record<string, unknown>
+  const { at, session } = fields
+  if (!isTime(at)) return { error: 'at must be a time.' }
+  const error = textError('session', session)
+  if (error !== null) return { error }
+  const common = { at, session: session as string }
+  switch (fields.type) {
+    case 'line':
+      return parseLine(fields, common)
+    case 'stop':
+      return parseStop(fields, common)
+    case 'ruling':
+      return parseRuling(fields, common)
+    default:
+      return { error: 'type must be line, stop or ruling.' }
   }
 }

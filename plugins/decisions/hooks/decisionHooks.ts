@@ -1,6 +1,6 @@
 import type { On } from 'claude-code'
 
-import { answerChange, answerDigest, answerList, answerLog } from './decisionActions'
+import { answerChange, answerList, answerLog } from './decisionActions'
 import { normaliseId, parseRequest } from './ledger'
 import { load } from './ledgerStore'
 import { findReply, show, showReply, togglePane } from './navigation'
@@ -24,8 +24,6 @@ export function registerDecisionHooks(on: On) {
         return answerList($, request.query)
       case 'log':
         return answerLog($, request, call)
-      case 'digest':
-        return answerDigest($, request)
       default:
         return answerChange($, request, call)
     }

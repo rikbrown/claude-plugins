@@ -1,4 +1,4 @@
-import { ALARMS, CLAUSE_TEST, DIRECTION, KINDS, STOPS } from '../log/contract.ts'
+import { ALARMS, CLAUSE_TEST, DIRECTION, KINDS, STOP_KEYS } from '../log/contract.ts'
 import { ACTIONS } from './ledger'
 
 export const REPLY_DESCRIPTION = `Shows your answer to the person in a highlighted box in the transcript. The band above the prompt \
@@ -49,9 +49,10 @@ do the work and log it.
 - list: return the open decisions of this worktree in full, and the 5 latest closed ones in one line each. Use it \
 after a compaction, and before you name an open ID that you did not raise in this context. Give ids to read given \
 decisions, or lines of the digest, in full. Give before, and optionally limit, to page through older closed decisions.
-- digest: for the coordinator of an epic, or for a session with no coordinator when its work ends. It builds a page of \
-the log and names its directory and its build. Publish the directory to the one page of the epic. Then call digest \
-with published: the build. Its lines stay new until then. A digest does not ring.
+
+The digest is a shell command, for the coordinator of an epic, or for a session with no coordinator when its work ends: \
+decisions-log digest --epic E --publish 'COMMAND'. COMMAND publishes the directory "$1" to the one page of the epic. A \
+digest does not ring.
 
 The transcript shows each raised decision in full at the call. Do not repeat the body in your reply: name the IDs.`
 
@@ -62,10 +63,9 @@ export const INPUT_SCHEMA = {
     epic: {
       type: 'string',
       description:
-        'raise, log, digest: the directory of the epic in the log, such as "shop/previews". Take it from your brief. The ' +
+        'Each action, also list with a digest line: the directory of the epic in the log, such as "shop/previews". Take it from your brief. The ' +
         'tool keeps it for the worktree, from earlier sessions too: with no brief, leave it out until the tool asks.',
     },
-    published: { type: 'string', description: 'digest: the build that you published. Marks it and builds no page.' },
     ids: {
       type: 'array',
       items: { type: 'string' },
@@ -102,7 +102,7 @@ export const INPUT_SCHEMA = {
           },
           recommendation: { type: 'string', description: 'An option key, or a short text.' },
           ruling: { type: 'string', description: "rule: the person's ruling. withdraw: the reason." },
-          stop: { type: 'string', enum: [...STOPS], description: 'The stop clause. Required for raise.' },
+          stop: { type: 'string', enum: [...STOP_KEYS], description: 'The stop clause. Required for raise.' },
           because: { type: 'string', description: 'One sentence: why the clause applies. Required for raise.' },
           page: { type: 'string', description: 'The URL of a page with pictures. Required for a direction check.' },
           did: { type: 'string', description: 'log: what you did, in one sentence.' },

@@ -1,55 +1,91 @@
 import { fork, spawn } from 'node:child_process'
+import { rm } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
 import { SHARE_MISSING_EXIT } from './contract.ts'
-import type { Answer } from './worker.ts'
+import { BUILD_LIMIT_MS, LIMIT_MS, PUBLISH_LIMIT_MS } from './limits.ts'
+import type { Answer, Job } from './worker.ts'
 
 const WORKER = fileURLToPath(new URL('./worker.ts', import.meta.url))
-const LIMIT_MS = Number(process.env.DECISIONS_LOG_TIMEOUT_MS) || 25_000
-const DIGEST_LIMIT_MS = 5 * LIMIT_MS
+const ERRORS_MAX = 2000
 
 // A file call on a stalled network mount does not end, and Node cannot exit while one of its threads waits for it. So
 // the file work runs in a child, which this process can leave behind.
-function ask(argv: string[]): Promise<Answer> {
-  const worker = fork(WORKER, argv, { stdio: ['inherit', 'ignore', 'ignore', 'ipc'] })
+function ask(job: Job, limitMs: number): Promise<Answer> {
+  const worker = fork(WORKER, [JSON.stringify(job)], { stdio: ['inherit', 'ignore', 'pipe', 'ipc'] })
+  let errors = ''
+  worker.stderr!.setEncoding('utf8').on('data', chunk => (errors = (errors + chunk).slice(-ERRORS_MAX)))
   const { promise, resolve } = Promise.withResolvers<Answer>()
-  const limitMs = argv[0] === 'digest' ? DIGEST_LIMIT_MS : LIMIT_MS
   const timer = setTimeout(() => {
     worker.kill('SIGKILL')
     worker.disconnect()
+    worker.stderr!.destroy()
     worker.unref()
     resolve({
       exitCode: SHARE_MISSING_EXIT,
-      text: `The log did not answer in ${limitMs / 1000} seconds. Continue the work, and log again later.`,
+      text: `The log did not answer in ${limitMs / 1000} seconds.`,
     })
   }, limitMs)
   worker.on('message', answer => resolve(answer as Answer))
-  worker.on('exit', (code, signal) => resolve({ exitCode: 1, text: `The log command ended with ${code ?? signal}.` }))
+  // `close`, not `exit`: the errors are then complete.
+  worker.on('close', (code, signal) => resolve({ exitCode: 1, text: `The log command ended with ${code ?? signal}. ${errors}`.trim() }))
 
   return promise.finally(() => clearTimeout(timer))
 }
 
-function runPublish(command: string, directory: string): Promise<number | null> {
-  const { promise, resolve, reject } = Promise.withResolvers<number | null>()
-  spawn('/bin/sh', ['-c', command, 'publish', directory], { stdio: 'inherit' }).on('error', reject).on('close', resolve)
+// Why the publish failed, or null. The command gets a process group of its own, so that the time limit and a signal end
+// its children too: none of them can publish after this digest stops holding the epic.
+function runPublish(command: string, directory: string): Promise<string | null> {
+  const { promise, resolve } = Promise.withResolvers<string | null>()
+  const child = spawn('/bin/sh', ['-c', command, 'publish', directory], {
+    stdio: ['ignore', 'inherit', 'inherit'],
+    detached: true,
+  })
+  const kill = () => {
+    if (child.pid === undefined) return
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      // The group has no process left.
+    }
+  }
+  // With a handler, a signal ends the publish and not this process, which then records the failure.
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, kill)
+  const timer = setTimeout(kill, PUBLISH_LIMIT_MS)
+  child.on('error', error => resolve(`did not start: ${error.message}`))
+  child.on('close', (code, signal) => {
+    kill()
+    resolve(code === 0 ? null : `ended with ${code ?? signal}`)
+  })
 
-  return promise
+  return promise.finally(() => clearTimeout(timer))
 }
 
 async function run(argv: string[]): Promise<Answer> {
-  const answer = await ask(argv)
+  const answer = await ask({ argv }, argv[0] === 'digest' ? BUILD_LIMIT_MS : LIMIT_MS)
   if (!answer.built) return answer
-  const { epic, directory, build, publish } = answer.built
-  const exitCode = await runPublish(publish, directory)
-  if (exitCode !== 0) {
-    return { exitCode: 1, text: `The publish command ended with ${exitCode}. The lines of ${build} stay new.` }
+  const { directory, publish, end } = answer.built
+  const failure = await runPublish(publish, directory)
+  await rm(directory, { recursive: true, force: true })
+  const ended = await ask({ end: { ...end, outcome: failure === null ? 'published' : 'failed' } }, LIMIT_MS)
+  if (failure !== null) return { exitCode: 1, text: `The publish command ${failure}. The lines stay new.` }
+  if (ended.exitCode !== 0) {
+    return { ...ended, text: `The page is published, but its lines stay new: ${ended.text}` }
   }
-  const marked = await ask(['digest', '--epic', epic, '--published', build])
 
-  return marked.exitCode === 0 ? { ...answer, text: `${answer.text}\nPublished, and marked as build ${build}.` } : marked
+  return { exitCode: 0, text: `${answer.text}\nPublished.` }
 }
 
-const { exitCode, text } = await run(process.argv.slice(2))
+// What to do after a failure that can pass. The tool has its own words for `write`.
+const ADVICE: Record<string, string> = {
+  add: ' Continue the work, and log again later.',
+  rule: ' Continue the work, and record the ruling again later.',
+  show: ' Try again later.',
+  digest: ' Run digest again later.',
+}
+
+const argv = process.argv.slice(2)
+const { exitCode, text } = await run(argv)
 if (exitCode === 0) console.log(text)
-else console.error(text)
+else console.error(text + (exitCode === 2 ? '' : (ADVICE[argv[0] ?? ''] ?? '')))
 process.exitCode = exitCode

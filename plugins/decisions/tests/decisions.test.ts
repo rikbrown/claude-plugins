@@ -69,11 +69,33 @@ test('refuses an unknown ID, a ruling with no text and an ID on raise', async ()
     error: expect.stringMatching(/^D9 is not in/),
   })
   expect(apply(ledger, { action: 'rule', items: [{ id: 'D1' }] }, null, 0)).toEqual({
-    error: 'rule needs the ruling for D1.',
+    error: 'D1: rule needs the ruling.',
   })
   expect(apply(ledger, { ...raise(['t']), items: [{ ...raise(['t']).items[0], id: 'D2' }] }, null, 0)).toEqual({
-    error: 'raise gives the IDs: leave id out.',
+    error: 'Not raised. Nothing in this call was raised.\nItem 1: raise gives the IDs: leave id out.',
   })
+})
+
+test('raise checks each field and names every item that is wrong', async () => {
+  const item = raise(['One']).items[0]!
+  const items = [{ ...item, page: 123, title: ' ' }, item, { ...item, recommendation: ['a'], options: 'a' }]
+  expect(apply(EMPTY_LEDGER, { action: 'raise', epic: EPIC, items }, null, 0)).toEqual({
+    error: [
+      'Not raised. Nothing in this call was raised.',
+      'Item 1: title is empty.',
+      'Item 1: page must be text.',
+      'Item 3: recommendation must be text.',
+      'Item 3: options must be an array.',
+    ].join('\n'),
+  })
+})
+
+test('rule and withdraw change only the status and the ruling', async () => {
+  const { ledger, touched } = applied(EMPTY_LEDGER, raise(['One']))
+  const extra = { id: 'D1', ruling: ' a ', title: 'Other', stop: 'b' as const, because: 'Other.', body: 'Other.' }
+  for (const [action, status] of [['rule', 'ruled'], ['withdraw', 'withdrawn']] as const) {
+    expect(applied(ledger, { action, items: [extra] }).touched[0]).toEqual({ ...touched[0], status, ruling: 'a' })
+  }
 })
 
 test('prune drops old closed decisions and restarts the IDs when the ledger empties', async () => {
@@ -85,7 +107,7 @@ test('prune drops old closed decisions and restarts the IDs when the ledger empt
 
 test('list text names the options and the recommendation of an open decision', async () => {
   const { touched } = applied(EMPTY_LEDGER, raise(['One']))
-  expect(decisionText(touched[0]!)).toBe('D1 [open] One\nStop (d) the budget: One costs more than the run has.\nWhy One matters.\n- D1a: Yes\n- D1b: No\nRecommendation: D1a (Yes)')
+  expect(decisionText(touched[0]!)).toBe('D1 [open] One\nStop (d) Over budget: One costs more than the run has.\nWhy One matters.\n- D1a: Yes\n- D1b: No\nRecommendation: D1a (Yes)')
   expect(normaliseId(' d12 ')).toBe('D12')
   expect(normaliseId('D1a')).toBe(null)
 })
@@ -111,7 +133,7 @@ test('list shows the open decisions in full and the 5 latest closed ones in one 
   expect(listText(longLedger(), query({}))).toBe(
     [
       `Epic: ${EPIC}`,
-      'D9 [open] Nine\nStop (d) the budget: Nine costs more than the run has.\nWhy Nine matters.\n- D9a: Yes\n- D9b: No\nRecommendation: D9a (Yes)',
+      'D9 [open] Nine\nStop (d) Over budget: Nine costs more than the run has.\nWhy Nine matters.\n- D9a: Yes\n- D9b: No\nRecommendation: D9a (Yes)',
       'Latest closed (5 of 8):\nD8 [ruled] Eight · Ruling: a8\nD7 [ruled] Seven · Ruling: a7\n' +
         'D6 [ruled] Six · Ruling: a6\nD5 [ruled] Five · Ruling: a5\nD4 [ruled] Four · Ruling: a4',
       '3 older closed: list with before: "D4". To read a decision in full: list with ids, such as ids: ["D4"].',
@@ -131,7 +153,7 @@ test('list with before pages through the older closed decisions', async () => {
 
 test('list with ids gives each decision in full and names the missing ones', async () => {
   expect(listText(longLedger(), query({ ids: ['D2', 'D40'] }))).toBe(
-    'D2 [ruled] Two\nStop (d) the budget: Two costs more than the run has.\nWhy Two matters.\n- D2a: Yes\n- D2b: No\nRecommendation: D2a (Yes)\nRuling: a2\n\n' +
+    'D2 [ruled] Two\nStop (d) Over budget: Two costs more than the run has.\nWhy Two matters.\n- D2a: Yes\n- D2b: No\nRecommendation: D2a (Yes)\nRuling: a2\n\n' +
       "D40 is not in this worktree's ledger. A closed decision leaves it 7 days after its last change.",
   )
   expect(listText(EMPTY_LEDGER, query({ ids: ['D1'] }))).toEqual(expect.stringMatching(/^D1 is not in/))

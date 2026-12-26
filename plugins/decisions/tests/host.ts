@@ -9,27 +9,32 @@ export const ROOT = '/tmp/worktree'
 export const EPIC = 'shop/previews'
 
 type Ran = { exitCode: number; stdout: string; stderr: string }
+type Answer = Partial<Ran> | undefined
 export type Command = { argv: string[]; entries: Entry[] }
 
-const taken = (entries: Entry[]): Outcome[] => entries.map(({ key }) => ({ key, refusal: null, isNewEpic: false }))
+const taken = (entries: Entry[]): Outcome[] => entries.map(({ key }) => ({ key, refusal: null, problem: null, isNewEpic: false }))
 
 export const missingShare = () => ({ exitCode: 75, stdout: '', stderr: 'not mounted' })
 
 type Slot = { value: unknown; version: number }
 
-// `beat` makes the next conditional write lose, as when another session wrote first.
+// `beat`: before the next conditional write, another session makes this change to the same key.
 function memoryStore(on: On, stored: Record<string, unknown>) {
   const slots = new Map<string, Slot>(Object.entries(stored).map(([key, value]) => [key, { value, version: 1 }]))
-  let isBeaten = false
+  let rival: ((value: unknown) => unknown) | null = null
   on('store.get', (_$, e) => {
     const slot = slots.get(e.key)
 
     return { value: slot?.value, ...(e.isVersioned ? { version: slot?.version ?? 0 } : {}) }
   })
   on('store.set', (_$, e) => {
+    if (rival && e.ifVersion !== undefined) {
+      const slot = slots.get(e.key)
+      slots.set(e.key, { value: rival(slot?.value), version: (slot?.version ?? 0) + 1 })
+      rival = null
+    }
     const version = slots.get(e.key)?.version ?? 0
-    const isMiss = e.ifVersion !== undefined && (isBeaten || e.ifVersion !== version)
-    isBeaten = false
+    const isMiss = e.ifVersion !== undefined && e.ifVersion !== version
     if (!isMiss) slots.set(e.key, { value: JSON.parse(JSON.stringify(e.value)), version: version + 1 })
 
     return { value: e.ifVersion === undefined ? undefined : { isSet: !isMiss, version: isMiss ? version : version + 1 } }
@@ -43,15 +48,17 @@ function memoryStore(on: On, stored: Record<string, unknown>) {
 
   return {
     has: (key: string) => slots.has(key),
-    beat: () => {
-      isBeaten = true
+    beat: (change: (value: unknown) => unknown) => {
+      rival = change
     },
   }
 }
 
-// The engine beneath the plugin. `opened`: each pane that opened. `commands`: each run of `decisions-log`, oldest first. Its answer is the one that
-// `answer` gives, or success.
-export function host(on: On, { answer, stored = {} }: { answer?: (command: Command) => Partial<Ran> | undefined; stored?: Record<string, unknown> } = {}) {
+type Options = { answer?: (command: Command) => Answer | Promise<Answer>; stored?: Record<string, unknown> }
+
+// The engine beneath the plugin. `opened`: each pane that opened. `commands`: each run of `decisions-log`, oldest
+// first. Its answer is the one that `answer` gives, or success.
+export function host(on: On, { answer, stored = {} }: Options = {}) {
   const commands: Command[] = []
   const opened: string[] = []
   const store = memoryStore(on, stored)
@@ -65,11 +72,11 @@ export function host(on: On, { answer, stored = {} }: { answer?: (command: Comma
 
     return { value: { isPlaced: true } }
   })
-  on('process.run', (_$, e) => {
+  on('process.run', async (_$, e) => {
     const stdin = e.init?.stdin
     const command = { argv: [...e.argv], entries: stdin ? (JSON.parse(stdin).entries as Entry[]) : [] }
     commands.push(command)
-    const ran = { exitCode: 0, stdout: JSON.stringify(taken(command.entries)), stderr: '', ...answer?.(command) }
+    const ran = { exitCode: 0, stdout: JSON.stringify(taken(command.entries)), stderr: '', ...(await answer?.(command)) }
 
     return { value: { ...ran, isStdoutTruncated: false, isStderrTruncated: false } }
   })

@@ -1,42 +1,54 @@
 // The file work of `cli.ts`, in a process of its own.
 
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { parseArgs } from 'node:util'
 
 import type { LogRecord } from '../types/index.d.ts'
-import { EPIC_HELP, SHARE_MISSING_EXIT, isEpic, normaliseLineId, parseLine } from './contract.ts'
+import { ALARMS, EPIC_HELP, KINDS, SHARE_MISSING_EXIT, isEpic, normaliseLineId, parseLine } from './contract.ts'
 import type { Entry } from './contract.ts'
-import { dateTime, groupLines, inOrder, lastPublished, pageHtml, splitDigests } from './page.ts'
+import { dateTime, groupLines, inOrder, lastShown, newRulings, newsOf, pageHtml, splitDigests } from './page.ts'
 import {
   ShareMissing,
   currentStops,
+  endRun,
   giveNumbers,
   isOpen,
   logRoot,
-  markPublished,
   readEpic,
-  recordBuild,
   shotPath,
+  startRun,
   stateHash,
   writeEntries,
 } from './store.ts'
-import type { Epic, StoredLine } from './store.ts'
+import type { Epic, RunEnd, StoredLine } from './store.ts'
 
 const USAGE = `usage:
-  decisions-log add --epic E --kind K --did T --why T --other T --undo T --ref T --visible yes|no
-                    [--screenshot FILE | --no-screenshot REASON] [--alarm waiver|drift|eval] [--session NAME]
-  decisions-log digest --epic E [--publish COMMAND | --published BUILD]
-                    COMMAND is a shell command that publishes the directory "$1". Exit 0 marks the build as published.
+  decisions-log add --epic E [--session NAME] <<'EOF'
+  {
+    "kind": "${KINDS.join('|')}",
+    "did": "…", "why": "…", "other": "…", "undo": "…", "ref": "…",
+    "visible": true, "screenshot": "/path/of/a.png"
+  }
+  EOF
+      The quotes of 'EOF' keep the shell out of the text. With "visible": false, leave screenshot out. With no picture,
+      give "noScreenshot": "why". For a red line, give "alarm": "${ALARMS.join('|')}".
+  decisions-log rule --epic E L14 <<'EOF'
+  { "ruling": "what the person said" }
+  EOF
   decisions-log show --epic E L14 [L15 ...]
-  decisions-log rule --epic E L14 --ruling "what the person said"
+  decisions-log digest --epic E --publish COMMAND
+      COMMAND is a shell command that publishes the directory "$1". Its lines stay new until it exits 0.
   decisions-log write     entries as JSON on stdin (the decisions tool)`
 
-// `built`: the page that the command must publish itself, with the shell command `publish`.
-type Page = { epic: string; directory: string; build: string; publish: string }
+type End = Omit<RunEnd, 'latest'> & { epic: string; number: number }
+// `end`: the publish command of a digest ended.
+export type Job = { argv: string[] } | { end: End }
+// `built`: the page that the command must publish, with the shell command `publish`, before it sends the `end`.
+type Page = { directory: string; publish: string; end: Omit<End, 'outcome'> }
 export type Answer = { exitCode: number; text: string; built?: Page }
 
 class Refusal extends Error {}
@@ -58,6 +70,7 @@ function sessionName(): string {
 async function writeOne(epic: string, record: LogRecord) {
   const [outcome] = await writeEntries(logRoot(), [{ key: 'shell', epic, record, isRetry: false }])
   if (outcome!.refusal) throw new Refusal(outcome!.refusal)
+  if (outcome!.problem) throw new Error(outcome!.problem)
 
   return outcome!.isNewEpic ? `${epic} (a new directory: check the name)` : epic
 }
@@ -88,59 +101,93 @@ async function show(name: string, ids: string[]): Promise<string> {
     .join('\n\n')
 }
 
-type Built = { directory: string; build: string; text: string }
+// Why the epic needs no new page, or null.
+function idleText(name: string, epic: Epic): string | null {
+  if (epic.lines.length === 0 && epic.stops.length === 0) return `${name} has no line and no stop. No page was built.`
+  const last = lastShown(epic)
+  if (last?.end!.outcome !== 'published' || last.end!.state !== stateHash(epic)) return null
+  const { earlier, fresh } = splitDigests(epic)
+  if (fresh.length > 0) return null
 
-// A string: why no page was built.
-async function buildDigest(name: string): Promise<Built | string> {
+  return `Nothing changed in ${name} since digest ${earlier.length}, ${dateTime(earlier.at(-1)!.at)}. No page was built.`
+}
+
+type Built = { directory: string; lines: string[]; rulings: string[]; text: string }
+
+async function buildPage(name: string, found: Epic): Promise<Built> {
   const root = logRoot()
-  const found = await readEpic(root, name)
-  const state = stateHash(found)
-  const last = lastPublished(found)
   const { earlier, fresh } = splitDigests(found)
-  if (last?.state === state && fresh.length === 0) {
-    return `Nothing changed in ${name} since digest ${earlier.length}, ${dateTime(earlier.at(-1)!.at)}. No page was built: publish nothing.`
-  }
-  if (found.lines.length === 0 && found.stops.length === 0) return `${name} has no line and no stop. No page was built.`
-
   const groups = groupLines(fresh)
-  const ordered = inOrder(groups)
-  const numbers = await giveNumbers(root, name, ordered.map(line => line.id))
-  const at = Date.now()
-  const build = await recordBuild(root, name, { at, lines: ordered.map(line => line.id), state })
-  const directory = join(tmpdir(), 'decisions-digest', build)
-  await mkdir(join(directory, 'shots'), { recursive: true })
-  for (const { shot } of found.lines) {
-    if (shot) await copyFile(shotPath(root, name, shot), join(directory, 'shots', shot)).catch(() => undefined)
-  }
-  const epic = { ...found, numbers }
-  await writeFile(join(directory, 'index.html'), pageHtml(name, epic, at))
+  const lines = inOrder(groups).map(line => line.id)
+  const epic = { ...found, numbers: await giveNumbers(root, name, lines) }
+  const directory = await mkdtemp(join(tmpdir(), 'decisions-digest-'))
+  await mkdir(join(directory, 'shots'))
+  const news = newsOf(epic)
+  const shots = epic.lines.flatMap(({ id, shot }) => (shot && news.has(id) ? [shot] : []))
+  await Promise.all(
+    shots.map(shot => copyFile(shotPath(root, name, shot), join(directory, 'shots', shot)).catch(() => undefined)),
+  )
+  await writeFile(join(directory, 'index.html'), pageHtml(name, epic, Date.now()))
 
-  const numberOf = new Map([...numbers].map(([number, id]) => [id, number]))
-  const open = currentStops(found.stops).filter(isOpen)
-
+  const numberOf = new Map([...epic.numbers].map(([number, id]) => [id, number]))
+  const open = currentStops(epic.stops).filter(isOpen)
   const summary = [
-    `Digest ${earlier.length + 1} of ${name}: ${directory}`,
-    `New lines: ${ordered.length}. Red: ${groups.red.length}. Open stops: ${open.length}.`,
+    `Digest ${earlier.length + 1} of ${name}.`,
+    `New lines: ${lines.length}. Red: ${groups.red.length}. Open stops: ${open.length}.`,
     ...groups.red.map(line => `Red L${numberOf.get(line.id)}: ${line.did}`),
   ]
 
-  return { directory, build, text: summary.join('\n') }
+  return { directory, lines, rulings: newRulings(epic).map(ruling => ruling.id), text: summary.join('\n') }
 }
 
-async function digest(epic: string, publish: string | undefined): Promise<Pick<Answer, 'text' | 'built'>> {
-  const built = await buildDigest(epic)
-  if (typeof built === 'string') return { text: built }
-  const { build, directory, text } = built
-  if (publish !== undefined) return { text, built: { epic, directory, build, publish } }
+async function digest(epic: string, publish: string): Promise<Pick<Answer, 'text' | 'built'>> {
+  const root = logRoot()
+  const idle = idleText(epic, await readEpic(root, epic))
+  if (idle !== null) return { text: idle }
+  const number = await startRun(root, epic)
+  if (number === null) throw new Error(`Another digest of ${epic} is running.`)
+  const end = (outcome: RunEnd['outcome'], state: string) =>
+    endRun(root, epic, number, { outcome, lines: [], rulings: [], state })
+  let state = ''
+  try {
+    // Again: a run that ended after the first read can have published the same state.
+    const found = await readEpic(root, epic)
+    state = stateHash(found)
+    const isIdle = idleText(epic, found)
+    if (isIdle !== null) {
+      await end('unchanged', state)
 
-  return {
-    text: `${text}\nPublish the directory to the page of the epic, then call digest with published "${build}". Until then its lines stay new. Do not ring.`,
+      return { text: isIdle }
+    }
+    const { directory, text, ...shown } = await buildPage(epic, found)
+
+    return { text, built: { directory, publish, end: { epic, number, state, ...shown } } }
+  } catch (error) {
+    await end('failed', state).catch(() => undefined)
+    throw error
   }
+}
+
+async function readFields(): Promise<Record<string, unknown>> {
+  const refuse = (why: string) => new Refusal(`${why}\n${USAGE}`)
+  if (process.stdin.isTTY) throw refuse('Give the fields as JSON on stdin.')
+  const body = await text(process.stdin)
+  if (body.trim() === '') throw refuse('Give the fields as JSON on stdin.')
+  let fields: unknown
+  try {
+    fields = JSON.parse(body)
+  } catch (error) {
+    throw refuse(`stdin is not JSON: ${(error as Error).message}.`)
+  }
+  if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) throw refuse('stdin must be one JSON object.')
+
+  return fields as Record<string, unknown>
 }
 
 async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'built'>> {
   const [command, ...rest] = argv
-  if (!COMMANDS.includes(command ?? '')) throw new Refusal(USAGE)
+  if (argv.includes('--help') || argv.includes('-h')) return USAGE
+  if (!COMMANDS.includes(command ?? '') || (command !== 'write' && rest.length === 0)) throw new Refusal(USAGE)
   if (command === 'write') {
     const { entries } = JSON.parse(await text(process.stdin)) as { entries: Entry[] }
 
@@ -150,23 +197,7 @@ async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'buil
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
-    options: {
-      epic: option,
-      session: option,
-      kind: option,
-      did: option,
-      why: option,
-      other: option,
-      undo: option,
-      ref: option,
-      visible: option,
-      screenshot: option,
-      'no-screenshot': option,
-      alarm: option,
-      publish: option,
-      published: option,
-      ruling: option,
-    },
+    options: { epic: option, session: option, publish: option },
   })
   const { epic } = values
   if (!isEpic(epic)) throw new Refusal(EPIC_HELP)
@@ -175,16 +206,16 @@ async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'buil
   if (ids.length !== positionals.length) throw new Refusal('a line ID looks like L14.')
 
   if (command === 'add') {
-    const isVisible = { yes: true, no: false }[values.visible ?? '']
-    const line = parseLine({ ...values, visible: isVisible, noScreenshot: values['no-screenshot'] }, common)
+    const line = parseLine(await readFields(), common)
     if ('error' in line) throw new Refusal(line.error)
 
     return `Logged in ${await writeOne(epic, line)}.`
   }
   if (command === 'rule') {
-    const ruling = values.ruling?.trim()
-    if (ids.length !== 1 || !ruling) throw new Refusal('rule needs one line ID and --ruling.')
-    await writeOne(epic, { type: 'ruling', ...common, line: ids[0]!, ruling })
+    if (ids.length !== 1) throw new Refusal('rule needs one line ID, such as L14.')
+    const { ruling } = await readFields()
+    if (typeof ruling !== 'string' || ruling.trim() === '') throw new Refusal('rule needs "ruling": what the person said.')
+    await writeOne(epic, { type: 'ruling', ...common, line: ids[0]!, ruling: ruling.trim() })
 
     return `Recorded the ruling on ${ids[0]}.`
   }
@@ -193,27 +224,30 @@ async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'buil
 
     return show(epic, ids)
   }
-  if (values.published === undefined) return digest(epic, values.publish)
-  if (!(await markPublished(logRoot(), epic, values.published, Date.now()))) {
-    throw new Refusal(`${values.published} is not a build of ${epic}.`)
-  }
+  if (!values.publish) throw new Refusal('digest needs --publish: a shell command that publishes the directory "$1".')
 
-  return `Marked build ${values.published} of ${epic} as published.`
+  return digest(epic, values.publish)
 }
 
-async function answer(argv: string[]): Promise<Answer> {
+async function end({ epic, number, ...fields }: End): Promise<string> {
+  if (!(await endRun(logRoot(), epic, number, fields))) {
+    throw new Error('a newer digest started before this one ended.')
+  }
+
+  return ''
+}
+
+async function answer(job: Job): Promise<Answer> {
   try {
-    const done = await run(argv)
+    const done = await ('end' in job ? end(job.end) : run(job.argv))
 
     return { exitCode: 0, ...(typeof done === 'string' ? { text: done } : done) }
   } catch (error) {
     const { message, code } = error as NodeJS.ErrnoException
     if (error instanceof ShareMissing) return { exitCode: SHARE_MISSING_EXIT, text: message }
-    if (error instanceof Refusal || code?.startsWith('ERR_PARSE_ARGS')) return { exitCode: 2, text: message }
 
-    // The share fails now and then with such as EBADF. The same line again gives the same file.
-    return { exitCode: 1, text: code ? `${message}. Continue the work, and log again later.` : message }
+    return { exitCode: error instanceof Refusal || code?.startsWith('ERR_PARSE_ARGS') ? 2 : 1, text: message }
   }
 }
 
-process.send!(await answer(process.argv.slice(2)))
+process.send!(await answer(JSON.parse(process.argv[2]!) as Job))
