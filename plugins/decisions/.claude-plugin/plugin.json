@@ -1,7 +1,7 @@
 {
   "name": "decisions",
   "displayName": "Decisions",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "description": "Claude acts and logs its choices, with a digest page for each epic, and asks you only for a stop. A pane and a band show the open stops and the unread replies, with a chord to jump to each",
   "author": {
     "name": "Rik Brown",
