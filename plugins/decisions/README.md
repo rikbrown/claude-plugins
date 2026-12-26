@@ -7,18 +7,9 @@ choices with a digest page, and the answers that Claude gives you.
 ## Stops
 
 - Claude raises a decision with the `decisions` tool: title, full text, options, a recommendation, the clause that makes
-  it a stop, and one sentence that says why the clause applies. The clauses are in [`log/contract.ts`](log/contract.ts):
-
-  | Clause | The change |
-  | --- | --- |
-  | a | reaches users outside the staff, or widens a gate beyond the staff |
-  | b | destroys production data, or is a migration that cannot be reversed |
-  | c | sends a message, a post or a form to a person or a vendor |
-  | d | spends above the budget of the run |
-  | e | changes the privacy, security or legal position |
-  | f | overturns a ruling of yours, or cuts scope that you asked for |
-  | direction | is the one direction check of an epic, with a page of pictures |
-
+  it a stop, and one sentence that says why the clause applies. The six clauses are `CLAUSES` in
+  [`log/contract.ts`](log/contract.ts), the one place that words them. A seventh reason, `direction`, is the one
+  direction check of an epic, with a page of pictures.
 - A raise with no clause is refused. The refusal gives Claude the clause test, and says to act and log if no clause
   applies. A subagent cannot raise: it reports the stop to its session.
 - The tool gives the IDs (`D1`, `D2`, …), so Claude cannot use an ID that the ledger does not have.
@@ -38,39 +29,51 @@ Each session and subagent logs a choice that had a second option: what it did, w
 reference and the kind. A line makes no card and no ring.
 
 The log of an epic is a directory of small files, `<root>/<epic>/acted/`, that sessions on several machines share. The
-epic is a path such as `shop/previews`: Claude gives it once, and the plugin keeps it for the worktree. The root is `~/.shared`, or
-`DECISIONS_LOG_ROOT`. It must hold the file `.agent-share-ready`, which tells a mounted share from an empty mount point.
-To use a local directory as the root, make that file in it once.
+epic is a path such as `shop/previews`: Claude gives it once, and the plugin keeps it for the worktree. The root is
+`~/.shared`, or `DECISIONS_LOG_ROOT`. It must hold the file `.agent-share-ready`, which tells a mounted share from an
+empty mount point. To use a local directory as the root, make that file in it once.
 
-- `digest` builds one static page of the new lines: red ones first (an owner waiver, drift from the plan, an eval that
-  blocks), then the lines that you are most likely to change, then the routine ones, then the open stops of every session
-  of the epic. A visible change has its screenshot. Earlier digests are folded below.
-- Claude publishes the page and marks its build. A line stays new until a build that held it is marked. When nothing
-  changed, no page is built.
+- `decisions-log digest` builds one static page and publishes it with your command: red lines first (an owner waiver,
+  drift from the plan, an eval that blocks), then the lines that you are most likely to change, then the routine ones,
+  then the open stops of every session of the epic. A new or changed line has its screenshot. Earlier digests are folded
+  below.
+- A line stays new until a digest that shows it is published. When nothing changed, no page is built. One digest of an
+  epic runs at a time.
 - Each line has a number. Answer with it, such as "L14: undo it". Claude records your words with `rule`, and the next
   digest shows the line struck through.
 - When the root is missing, or does not answer in 25 seconds, the tool keeps the record in the plugin's store and writes
-  it at the next call, or at the next session start on that machine.
+  it at the next call, or at the next session start on that machine. A record that the log can never take, such as one
+  with an unreadable picture, is refused with the reason.
 
 The same log from a shell. Claude Code puts `decisions-log` on the PATH of its Bash tool; elsewhere use the full path of
-`bin/decisions-log`:
+`bin/decisions-log`. `add` and `rule` read JSON on stdin. Keep the quotes of `'EOF'`: without them the shell runs a
+backtick or a `$(…)` of the text.
 
 ```sh
-decisions-log add --epic shop/previews --kind naming --visible no \
-  --did "Kept the short label" --why "It fits on a phone" --other "The long label" --undo "Revert #12" --ref "#12"
-decisions-log digest --epic shop/previews --publish 'publish-page "$1"'
+decisions-log add --epic shop/previews <<'EOF'
+{
+  "kind": "naming", "did": "Kept the short label", "why": "It fits on a phone", "other": "The long label",
+  "undo": "Revert #12", "ref": "#12", "visible": true, "screenshot": "/tmp/label.png"
+}
+EOF
+decisions-log rule --epic shop/previews L14 <<'EOF'
+{ "ruling": "undo it" }
+EOF
 decisions-log show --epic shop/previews L14
-decisions-log rule --epic shop/previews L14 --ruling "undo it"
+decisions-log digest --epic shop/previews --publish 'publish-page "$1"'
 ```
 
-`digest --publish` runs your publish command with the directory of the page as `$1`, and marks the build when that
-command exits 0, so a scheduled job needs no Claude session. Exit codes: 0; 2 for a refused input; 75 when the root is
-missing or does not answer, so log again later; 1 for another error.
+`digest` runs the publish command with the directory of the page as `$1`, so a scheduled job needs no Claude session. The
+lines count as shown only when that command exits 0. The command and its child processes end after 5 minutes, and the
+directory is deleted. `--help` prints each field.
+
+Exit codes: 0; 2 for a refused input; 75 when the root is missing or does not answer, so log again later; 1 for another
+error, such as a publish that failed or another digest that still runs.
 
 | Variable | Use |
 | --- | --- |
 | `DECISIONS_LOG_ROOT` | The root of the log. Default: `~/.shared` |
-| `DECISIONS_LOG_TIMEOUT_MS` | The time limit of a command. Default: 25000. A digest gets 5 times that |
+| `DECISIONS_LOG_TIMEOUT_MS` | The time limit of a command. Default: 25000. The build of a digest gets 5 times that, and its publish 12 times |
 | `DECISIONS_LOG_NODE` | The Node to use. Default: Homebrew's, then the one on the PATH |
 
 The command needs Node 22.18 or later.
