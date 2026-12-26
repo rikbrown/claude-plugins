@@ -47,18 +47,22 @@ empty mount point. To use a local directory as the root, make that file in it on
 - An `update` that names another epic moves the decision: the log of the first epic shows it as withdrawn.
 
 The same log from a shell. Claude Code puts `decisions-log` on the PATH of its Bash tool; elsewhere use the full path of
-`bin/decisions-log`. `add` and `rule` read JSON on stdin. Keep the quotes of `'EOF'`: without them the shell runs a
-backtick or a `$(…)` of the text.
+`bin/decisions-log`. `add` reads one line for each field on stdin, and `rule` reads the words of the person. Keep the quotes
+of `'EOF'`: without them the shell runs a backtick or a `$(…)` of the text.
 
 ```sh
 decisions-log add --epic shop/previews <<'EOF'
-{
-  "kind": "naming", "did": "Kept the short label", "why": "It fits on a phone", "other": "The long label",
-  "undo": "Revert #12", "ref": "#12", "visible": true, "screenshot": "/tmp/label.png"
-}
+kind: naming
+did: Kept the short label
+why: It fits on a phone
+other: The long label
+undo: Revert #12
+ref: #12
+visible: true
+screenshot: /tmp/label.png
 EOF
 decisions-log rule --epic shop/previews L14 <<'EOF'
-{ "ruling": "undo it" }
+undo it
 EOF
 decisions-log show --epic shop/previews L14
 decisions-log digest --epic shop/previews --publish 'publish-page "$1"'

@@ -22,16 +22,19 @@ const PICTURE_POOL = 4
 
 const USAGE = `usage:
   decisions-log add --epic E [--session NAME] <<'EOF'
-  {
-    "kind": "${KINDS.join('|')}",
-    "did": "…", "why": "…", "other": "…", "undo": "…", "ref": "…",
-    "visible": true, "screenshot": "/path/of/a.png"
-  }
+  kind: ${KINDS.join('|')}
+  did: what you did
+  why: the reason
+  other: the option that you did not take
+  undo: how to undo it
+  ref: the pull request, the commit or the file
+  visible: true
+  screenshot: /path/of/a.png
   EOF
-      The quotes of 'EOF' keep the shell out of the text. With "visible": false, leave screenshot out. With no picture,
-      give "noScreenshot": "why". For a red line, give "alarm": "${ALARMS.join('|')}".
+      One line for each field. The quotes of 'EOF' keep the shell out of the text. With "visible: false", leave
+      screenshot out. With no picture, give "noScreenshot: why". For a red line, give "alarm: ${ALARMS.join('|')}".
   decisions-log rule --epic E L14 <<'EOF'
-  { "ruling": "what the person said" }
+  what the person said
   EOF
   decisions-log show --epic E L14 [L15 ...]
   decisions-log digest --epic E --publish COMMAND
@@ -179,20 +182,29 @@ async function digest(epic: string, publish: string): Promise<Pick<Answer, 'text
   }
 }
 
-async function readFields(): Promise<Record<string, unknown>> {
-  const refuse = (why: string) => new Refusal(`${why}\n${USAGE}`)
-  if (process.stdin.isTTY) throw refuse('Give the fields as JSON on stdin.')
-  const body = await text(process.stdin)
-  if (body.trim() === '') throw refuse('Give the fields as JSON on stdin.')
-  let fields: unknown
-  try {
-    fields = JSON.parse(body)
-  } catch (error) {
-    throw refuse(`stdin is not JSON: ${(error as Error).message}.`)
-  }
-  if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) throw refuse('stdin must be one JSON object.')
+const withUsage = (why: string) => new Refusal(`${why}\n${USAGE}`)
 
-  return fields as Record<string, unknown>
+async function readStdin(what: string): Promise<string> {
+  const body = process.stdin.isTTY ? '' : (await text(process.stdin)).trim()
+  if (body === '') throw withUsage(`Give ${what} on stdin.`)
+
+  return body
+}
+
+const FIELDS = ['kind', 'did', 'why', 'other', 'undo', 'ref', 'visible', 'screenshot', 'noScreenshot', 'alarm']
+const BOOLEANS: Record<string, boolean> = { true: true, false: false }
+
+// Not JSON: the Bash check of Claude Code stops each command that has a quote after an opening brace.
+function parseFields(body: string): Record<string, unknown> {
+  const fields: Record<string, unknown> = {}
+  for (const row of body.split('\n').filter(candidate => candidate.trim() !== '')) {
+    const [, name = '', value = ''] = /^\s*(\w+):(.*)$/.exec(row) ?? []
+    if (!FIELDS.includes(name)) throw withUsage(`"${row.trim().slice(0, 80)}" does not start with a field. Give each field in one line.`)
+    if (name in fields) throw withUsage(`${name} is given twice.`)
+    fields[name] = value.trim()
+  }
+
+  return { ...fields, visible: BOOLEANS[fields.visible as string] }
 }
 
 async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'built'>> {
@@ -217,16 +229,14 @@ async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'buil
   if (ids.length !== positionals.length) throw new Refusal('a line ID looks like L14.')
 
   if (command === 'add') {
-    const line = parseLine(await readFields(), common)
+    const line = parseLine(parseFields(await readStdin('the fields')), common)
     if ('error' in line) throw new Refusal(line.error)
 
     return `Logged in ${await writeOne(epic, line)}.`
   }
   if (command === 'rule') {
     if (ids.length !== 1) throw new Refusal('rule needs one line ID, such as L14.')
-    const { ruling } = await readFields()
-    if (typeof ruling !== 'string' || ruling.trim() === '') throw new Refusal('rule needs "ruling": what the person said.')
-    await writeOne(epic, { type: 'ruling', ...common, line: ids[0]!, ruling: ruling.trim() })
+    await writeOne(epic, { type: 'ruling', ...common, line: ids[0]!, ruling: await readStdin('what the person said') })
 
     return `Recorded the ruling on ${ids[0]}.`
   }

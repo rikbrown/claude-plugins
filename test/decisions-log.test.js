@@ -15,6 +15,9 @@ const CLI = join(PLUGIN, 'bin/decisions-log');
 const EPIC = 'shop/previews';
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
+const rows = fields =>
+  Object.entries(fields).filter(([, value]) => value !== undefined && value !== null).map(([name, value]) => name + ': ' + value).join('\n');
+
 function withRoot(run) {
   return async () => {
     const root = mkdtempSync(join(tmpdir(), 'decisions-log-'));
@@ -30,9 +33,9 @@ function withRoot(run) {
     const add = ({ epic = EPIC, ...fields } = {}) => {
       const all = { kind: 'naming', did: 'Kept the label', why: 'Short', other: 'Long', undo: 'Revert #1', ref: '#1', visible: false, ...fields };
 
-      return log(['add', ...(epic === null ? ['--session', 'one'] : ['--epic', epic])], { stdin: JSON.stringify(all) });
+      return log(['add', ...(epic === null ? ['--session', 'one'] : ['--epic', epic])], { stdin: rows(all) });
     };
-    const rule = (id, fields) => log(['rule', '--epic', EPIC, id], { stdin: JSON.stringify(fields) });
+    const rule = (id, stdin) => log(['rule', '--epic', EPIC, id], { stdin });
     let published = 0;
     // Publishes to a directory of the test, and gives the page.
     const digest = async () => {
@@ -89,6 +92,7 @@ test('add refuses a missing or a wrong field, and writes nothing', withRoot(asyn
     [{ visible: true, noScreenshot: 'x'.repeat(1001) }, /^noScreenshot has at most 1000 characters/],
     [{ noScreenshot: 'Words only' }, /go with visible: true/],
     [{ alarm: 'loud' }, /^alarm must be one of/],
+    [{ why: ' ' }, /^a log line needs why\.$/],
     [{ did: 'x'.repeat(1001) }, /^did has at most 1000 characters/],
     [{ epic: null }, /^epic is the directory/],
     [{ epic: 'shop' }, /^epic is the directory/],
@@ -101,10 +105,18 @@ test('add refuses a missing or a wrong field, and writes nothing', withRoot(asyn
     assert.match(stderr, expected);
   }
   assert.equal((await log(['remove'])).code, 2);
-  for (const stdin of ['', '{"did":', '["did"]']) {
+  const inputs = [
+    ['', /^Give the fields on stdin/],
+    ['{ "did": "x" }', /^"\{ "did": "x" \}" does not start with a field/],
+    ['did: One\nand more', /^"and more" does not start with a field/],
+    ['did: One\nscreenshots: /x.png', /^"screenshots: \/x\.png" does not start with a field/],
+    ['did: One\ndid: Two', /^did is given twice/],
+  ];
+  for (const [stdin, expected] of inputs) {
     const { code, stderr } = await log(['add', '--epic', EPIC], { stdin });
     assert.equal(code, 2);
-    assert.match(stderr, /JSON[^]*<<'EOF'/);
+    assert.match(stderr, expected);
+    assert.match(stderr, /<<'EOF'/);
   }
   assert.equal((await log(['add', '--epic', EPIC, '--did', 'x'])).code, 2);
   assert.match((await log(['digest', '--epic', EPIC])).stderr, /^digest needs --publish/);
@@ -159,13 +171,13 @@ test('a stop closes by its uid, and two stops with one ID stay two', withRoot(as
 test('the shell runs nothing that is in the text of a line', withRoot(async ({ root, log }) => {
   const command = [
     "'" + CLI + "' add --epic " + EPIC + " <<'EOF'",
-    '{ "kind": "naming", "visible": false, "why": "$HOME", "other": "$(touch ' + join(root, 'one') + ')", "ref": "it\'s",',
-    '  "did": "Kept \\"it\\"", "undo": "Run `touch ' + join(root, 'two') + '`" }',
+    'kind: naming', 'visible: false', 'why: $HOME', 'other: $(touch ' + join(root, 'one') + ')', "ref: it's: here",
+    'did: Kept "it"', '', '  undo: Run `touch ' + join(root, 'two') + '`',
     'EOF',
   ].join('\n');
   execFileSync('/bin/sh', ['-c', command], { env: { ...process.env, DECISIONS_LOG_ROOT: root } });
   const [stored] = (await readEpic(root, EPIC)).lines;
-  assert.deepEqual([stored.why, stored.did, stored.undo], ['$HOME', 'Kept "it"', 'Run `touch ' + join(root, 'two') + '`']);
+  assert.deepEqual([stored.why, stored.ref, stored.did, stored.undo], ['$HOME', "it's: here", 'Kept "it"', 'Run `touch ' + join(root, 'two') + '`']);
   assert.ok(!existsSync(join(root, 'one')) && !existsSync(join(root, 'two')));
 }));
 
@@ -398,21 +410,21 @@ test('a number file that is empty is passed over, and takes no ruling', withRoot
   mkdirSync(join(acted, 'numbers'));
   writeFileSync(join(acted, 'numbers', '1'), '');
   assert.deepEqual(numbersIn((await digest()).html), ['L2']);
-  assert.match((await rule('L1', { ruling: 'undo it' })).stderr, /^L1 is not a line/);
-  assert.equal((await rule('L2', { ruling: 'undo it' })).code, 0);
+  assert.match((await rule('L1', 'undo it')).stderr, /^L1 is not a line/);
+  assert.equal((await rule('L2', 'undo it')).code, 0);
 }));
 
 test('a ruling strikes the line through and brings a new page', withRoot(async ({ add, rule, digest, log }) => {
   await add();
   await digest();
-  assert.match((await rule('L9', { ruling: 'undo it' })).stderr, /^L9 is not a line of shop\/previews/);
-  assert.equal((await rule('L1', {})).code, 2);
-  assert.equal((await rule('first', { ruling: 'x' })).code, 2);
-  assert.equal((await rule('l1', { ruling: 'undo it' })).stdout, 'Recorded the ruling on L1.');
+  assert.match((await rule('L9', 'undo it')).stderr, /^L9 is not a line of shop\/previews/);
+  assert.match((await rule('L1', ' \n')).stderr, /^Give what the person said on stdin/);
+  assert.equal((await rule('first', 'x')).code, 2);
+  assert.equal((await rule('l1', 'undo it: "all"\nof it\n')).stdout, 'Recorded the ruling on L1.');
   const { html } = await digest();
   assert.match(html, /<details open><summary>Digest 1 · [^<]* · 1 changed by you<\/summary><article id="L1" class="changed">[^]*<s><strong>Kept the label<\/strong><\/s><br><em>Changed by you:<\/em> undo it/);
   const shown = await log(['show', '--epic', EPIC, 'L1', 'L7']);
-  assert.match(shown.stdout, /^L1 \[naming\] Kept the label\n[^]*Changed by the person: undo it\n\nL7 is not a line of shop\/previews\.$/);
+  assert.match(shown.stdout, /^L1 \[naming\] Kept the label\n[^]*Changed by the person: undo it: "all"\nof it\n\nL7 is not a line of shop\/previews\.$/);
 }));
 
 test('a stop leaves the page when it is ruled, and a stop alone brings a new page', withRoot(async ({ root, digest }) => {
@@ -498,7 +510,7 @@ test('a page has the pictures of the new and the changed lines only', withRoot(a
   assert.deepEqual(pictures(await digest()), [['L1', 'L2'], 2]);
   await addVisible('Third');
   assert.deepEqual(pictures(await digest()), [['L3'], 1]);
-  await rule('L2', { ruling: 'undo it' });
+  await rule('L2', 'undo it');
   await addVisible('Fourth');
   assert.deepEqual(pictures(await digest()), [['L2', 'L4'], 2]);
 }));
