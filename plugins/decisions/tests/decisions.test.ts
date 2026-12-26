@@ -1,23 +1,22 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, test } from 'claude-code/testing'
 
 import {
-  EMPTY_LEDGER,
   CLOSED_TTL_MS,
-  apply,
+  EMPTY_LEDGER,
+  apply as applyRequest,
   decisionText,
   listText,
   normaliseId,
   parseRequest,
   prune,
 } from '../hooks/ledger'
-import type { ListQuery } from '../hooks/ledger'
+import type { ChangeRequest, ListQuery } from '../hooks/ledger'
 import type { Ledger } from '../types'
-
-const TOOL = 'mcp__decisions__decisions'
-const ROOT = '/tmp/worktree'
+import { EPIC, TOOL, host, start } from './host'
 
 const raise = (titles: string[]) => ({
   action: 'raise' as const,
+  epic: EPIC,
   items: titles.map(title => ({
     title,
     body: `Why ${title} matters.`,
@@ -26,10 +25,16 @@ const raise = (titles: string[]) => ({
       { key: 'b', label: 'No' },
     ],
     recommendation: 'a',
+    stop: 'd' as const,
+    because: `${title} costs more than the run has.`,
   })),
 })
 
-const applied = (ledger: Ledger, request: Parameters<typeof apply>[1], mention: string | null = 'call', now = 0) => {
+type Request = Omit<ChangeRequest, 'epic'> & { epic?: string }
+const apply = (ledger: Ledger, request: Request, mention: string | null, now: number) =>
+  applyRequest(ledger, { epic: null, ...request }, mention, now)
+
+const applied = (ledger: Ledger, request: Request, mention: string | null = 'call', now = 0) => {
   const result = apply(ledger, request, mention, now)
   if ('error' in result) throw new Error(result.error)
 
@@ -66,7 +71,7 @@ test('refuses an unknown ID, a ruling with no text and an ID on raise', async ()
   expect(apply(ledger, { action: 'rule', items: [{ id: 'D1' }] }, null, 0)).toEqual({
     error: 'rule needs the ruling for D1.',
   })
-  expect(apply(ledger, { action: 'raise', items: [{ id: 'D2', title: 't', body: 'b' }] }, null, 0)).toEqual({
+  expect(apply(ledger, { ...raise(['t']), items: [{ ...raise(['t']).items[0], id: 'D2' }] }, null, 0)).toEqual({
     error: 'raise gives the IDs: leave id out.',
   })
 })
@@ -75,12 +80,12 @@ test('prune drops old closed decisions and restarts the IDs when the ledger empt
   const { ledger } = applied(EMPTY_LEDGER, raise(['One']))
   const ruled = applied(ledger, { action: 'rule', items: [{ id: 'D1', ruling: 'a' }] }).ledger
   expect(prune(ruled, CLOSED_TTL_MS - 1).decisions).toHaveLength(1)
-  expect(prune(ruled, CLOSED_TTL_MS)).toEqual({ next: 1, decisions: [] })
+  expect(prune(ruled, CLOSED_TTL_MS)).toEqual({ next: 1, decisions: [], epic: EPIC, pending: [] })
 })
 
 test('list text names the options and the recommendation of an open decision', async () => {
   const { touched } = applied(EMPTY_LEDGER, raise(['One']))
-  expect(decisionText(touched[0]!)).toBe('D1 [open] One\nWhy One matters.\n- D1a: Yes\n- D1b: No\nRecommendation: D1a (Yes)')
+  expect(decisionText(touched[0]!)).toBe('D1 [open] One\nStop (d) the budget: One costs more than the run has.\nWhy One matters.\n- D1a: Yes\n- D1b: No\nRecommendation: D1a (Yes)')
   expect(normaliseId(' d12 ')).toBe('D12')
   expect(normaliseId('D1a')).toBe(null)
 })
@@ -105,7 +110,8 @@ const query = (input: Record<string, unknown>): ListQuery => {
 test('list shows the open decisions in full and the 5 latest closed ones in one line', async () => {
   expect(listText(longLedger(), query({}))).toBe(
     [
-      'D9 [open] Nine\nWhy Nine matters.\n- D9a: Yes\n- D9b: No\nRecommendation: D9a (Yes)',
+      `Epic: ${EPIC}`,
+      'D9 [open] Nine\nStop (d) the budget: Nine costs more than the run has.\nWhy Nine matters.\n- D9a: Yes\n- D9b: No\nRecommendation: D9a (Yes)',
       'Latest closed (5 of 8):\nD8 [ruled] Eight · Ruling: a8\nD7 [ruled] Seven · Ruling: a7\n' +
         'D6 [ruled] Six · Ruling: a6\nD5 [ruled] Five · Ruling: a5\nD4 [ruled] Four · Ruling: a4',
       '3 older closed: list with before: "D4". To read a decision in full: list with ids, such as ids: ["D4"].',
@@ -125,17 +131,19 @@ test('list with before pages through the older closed decisions', async () => {
 
 test('list with ids gives each decision in full and names the missing ones', async () => {
   expect(listText(longLedger(), query({ ids: ['D2', 'D40'] }))).toBe(
-    'D2 [ruled] Two\nWhy Two matters.\n- D2a: Yes\n- D2b: No\nRecommendation: D2a (Yes)\nRuling: a2\n\n' +
+    'D2 [ruled] Two\nStop (d) the budget: Two costs more than the run has.\nWhy Two matters.\n- D2a: Yes\n- D2b: No\nRecommendation: D2a (Yes)\nRuling: a2\n\n' +
       "D40 is not in this worktree's ledger. A closed decision leaves it 7 days after its last change.",
   )
-  expect(listText(EMPTY_LEDGER, query({ ids: ['D1'] }))).toBe('The ledger of this worktree is empty.')
+  expect(listText(EMPTY_LEDGER, query({ ids: ['D1'] }))).toEqual(expect.stringMatching(/^D1 is not in/))
+  expect(listText(EMPTY_LEDGER, query({}))).toBe('The ledger of this worktree is empty.')
 })
 
 test('list without open decisions says so and refuses bad arguments', async () => {
   const { ledger } = applied(EMPTY_LEDGER, raise(['One']))
   const withdrawn = applied(ledger, { action: 'withdraw', items: [{ id: 'D1', ruling: 'superseded' }] }).ledger
   expect(listText(withdrawn, query({}))).toBe(
-    'No open decisions.\n\nLatest closed (1 of 1):\nD1 [withdrawn] One · Reason: superseded',
+    `Epic: ${EPIC}\n\n` +
+      'No open decisions.\n\nLatest closed (1 of 1):\nD1 [withdrawn] One · Reason: superseded',
   )
   expect(parseRequest({ action: 'list', ids: [] })).toEqual({ error: expect.stringMatching(/^ids must be/) })
   expect(parseRequest({ action: 'list', ids: ['D1a'] })).toEqual({ error: expect.stringMatching(/^ids must be/) })
@@ -146,20 +154,16 @@ test('list without open decisions says so and refuses bad arguments', async () =
 })
 
 test('the tool stores the ledger of the session root', async ($, on) => {
-  mock.store(on)
-  mock.clock(on)
-  on('session.start', (_$, e) => ({ cwd: e.cwd }))
-  on('session.root', () => ({ value: ROOT }))
-  on('tool.register', (_$, e) => ({ value: { tool: `mcp__decisions__${e.name}` } }))
-  on('command.register', (_$, e) => ({ value: { command: e.name } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  host(on)
 
-  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await start($)
   const raised = await $.tool.call({ tool: TOOL, ...raise(['One', 'Two']) })
-  expect(raised.result).toBe('Raised D1 (One), D2 (Two). Use only these IDs.')
+  expect(raised.result).toBe(
+    'Raised D1 (One), D2 (Two). Use only these IDs. Continue the work that they do not block.',
+  )
 
   const listed = await $.tool.call({ tool: TOOL, action: 'list' })
-  expect(listed.result).toEqual(expect.stringMatching(/^D1 \[open\] One\n[\s\S]*\n\nD2 \[open\] Two\n/))
+  expect(listed.result).toEqual(expect.stringMatching(/^Epic: shop\/previews\n\nD1 \[open\] One\n[\s\S]*\n\nD2 \[open\] Two\n/))
   const one = await $.tool.call({ tool: TOOL, action: 'list', ids: ['D2'] })
   expect(one.result).toEqual(expect.stringMatching(/^D2 \[open\] Two\n/))
   const wrong = await $.tool.call({ tool: TOOL, action: 'list', limit: 0 })

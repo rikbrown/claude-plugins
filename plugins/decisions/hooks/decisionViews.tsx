@@ -1,10 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { On, RenderElement } from 'claude-code'
 
+import { STOPS, normaliseLineId } from '../log/contract.ts'
 import type { Decision, Reply } from '../types'
 import { MARKS, PANE, REPLY_COLOR } from './constants'
 import { TOOL } from './decisionHooks'
-import { EMPTY_LEDGER, normaliseId, optionName, parseRequest, recommendationText } from './ledger'
+import { EMPTY_LEDGER, clauseText, normaliseId, optionName, parseRequest, recommendationText } from './ledger'
 import type { Item } from './ledger'
 import { jump, jumpToReply, show, showReplies, toast } from './navigation'
 import { EMPTY_REPLIES, replyTitle } from './replies'
@@ -26,11 +27,25 @@ export function registerDecisionViews(on: On) {
     const request = parseRequest((e.props.input ?? {}) as Record<string, unknown>)
     if ('error' in request || request.action === 'list') return next(e)
     const { Box, Text, Markdown } = $.ui.resolve(e)
+    if (request.action === 'digest') {
+      return <Text dimColor>· {request.published === null ? 'digest of the log' : `digest ${request.published} published`}</Text>
+    }
+    if (request.action === 'log') {
+      return (
+        <Box flexDirection="column">
+          {request.items.map(item => (
+            <Text dimColor>
+              · logged  {String(item.did ?? '')}  {String(item.ref ?? '')}
+            </Text>
+          ))}
+        </Box>
+      )
+    }
     const value = await read($, ledger)
     const raised = value.decisions.filter(decision => decision.mentions[0] === e.props.tool_use_id)
 
     const card = (item: Item, index: number) => {
-      const id = request.action === 'raise' ? (raised[index]?.id ?? 'D…') : (normaliseId(item.id ?? '') ?? '?')
+      const id = request.action === 'raise' ? (raised[index]?.id ?? 'D…') : (normaliseId(item.id ?? '') ?? normaliseLineId(item.id ?? '') ?? '?')
       if (request.action === 'rule' || request.action === 'withdraw') {
         const mark = request.action === 'rule' ? MARKS.ruled : MARKS.withdrawn
         const verb = request.action === 'rule' ? 'ruled' : 'withdrawn'
@@ -45,6 +60,8 @@ export function registerDecisionViews(on: On) {
         )
       }
       const decision = { id, options: item.options ?? [], recommendation: item.recommendation ?? null } as Decision
+      const { stop, because, page = null } = item
+      const clause = stop && because && STOPS.includes(stop) ? clauseText({ stop, because, page }) : null
 
       return (
         <Box flexDirection="column" marginBottom={1}>
@@ -53,6 +70,12 @@ export function registerDecisionViews(on: On) {
             {request.action === 'update' ? ' updated' : ''}
             {item.title ? `  ${item.title}` : ''}
           </Text>
+          {clause ? (
+            <Text color="yellow">
+              {'  '}
+              {clause}
+            </Text>
+          ) : null}
           {item.body ? (
             <Box paddingLeft={2}>
               <Markdown text={item.body} />
@@ -162,6 +185,7 @@ export function registerDecisionViews(on: On) {
 
     const detail = (decision: Decision): RenderElement => (
       <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
+        {decision.stop ? <Text color="yellow">{clauseText(decision)}</Text> : null}
         {decision.status === 'open' ? (
           <Markdown text={decision.body} />
         ) : (

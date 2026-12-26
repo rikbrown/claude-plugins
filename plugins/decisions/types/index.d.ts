@@ -69,10 +69,21 @@ export type Decision = {
   mentions: string[]
   raisedAt: number
   changedAt: number
+  // The clause that makes it a stop, and why it applies. Null for a decision that an earlier version raised.
+  stop: Stop | null
+  because: string | null
+  // The page of a direction check.
+  page: string | null
+  // The epic whose log holds its raise and its ruling.
+  epic: string | null
 }
 
-// One worktree's decisions. `next` is the number of the next ID; it restarts at 1 when the ledger empties.
-export type Ledger = { next: number; decisions: Decision[] }
+// A record that the log of its epic does not hold yet. `key` names the tool call and the record's place in it.
+export type PendingEntry = { key: string; epic: string; record: LogRecord }
+
+// One worktree's decisions. `next` is the number of the next ID; it restarts at 1 when no decision is left. `epic` is
+// the directory of the log that the last call named.
+export type Ledger = { next: number; decisions: Decision[]; epic: string | null; pending: PendingEntry[] }
 
 // One answer that Claude gave the person with the `reply` tool, in this session.
 export type Reply = {

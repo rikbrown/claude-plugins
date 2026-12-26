@@ -1,3 +1,4 @@
+import { ALARMS, CLAUSE_TEST, DIRECTION, KINDS, STOPS } from '../log/contract.ts'
 import { ACTIONS } from './ledger'
 
 export const REPLY_DESCRIPTION = `Shows your answer to the person in a highlighted box in the transcript. The band above the prompt \
@@ -10,7 +11,8 @@ call dim.
 - text: the answer, in markdown. Do not repeat it in your prose.
 - question: what the person asked, in at most 10 words.
 
-Do not use it for notes on your own work or for a decision: use the decisions tool. Only the session that the person \
+Do not use it for notes on your own work or for a decision: use the decisions tool. Not for a choice that you acted on: \
+use action log of that tool. Only the session that the person \
 talks to uses this tool. A subagent puts its answer in its report.`
 
 export const REPLY_SCHEMA = {
@@ -22,19 +24,34 @@ export const REPLY_SCHEMA = {
   required: ['text'],
 }
 
-export const DESCRIPTION = `Keeps the ledger of the decisions that you ask the person to make in this worktree. The person reads them in \
-the Decisions pane, sees the open IDs above the prompt, and jumps from the pane to the row where you raised each one.
+export const DESCRIPTION = `Act by default. Take your recommended option and log the choice. Do not ask first, here or in prose. \
+Raise a decision only for a stop, which waits for the person's ruling.
 
-Use it for each question that waits on the person's ruling and that you give an ID. Only the session that the person \
-talks to raises decisions. A subagent or an orchestration worker sends its questions to its coordinator.
-- raise: one item for each decision, with title, body, options and recommendation. The tool gives the IDs (D1, D2, ...) \
-and returns them. Use only these IDs. Name an option by ID and key, such as D3a.
+${CLAUSE_TEST}
+
+When two options are close, take the bolder rollout, the fix in this change, the general mechanism, fewer mechanisms, \
+the prototype as the UI reference, less text, fewer alarms.
+
+- log: record each choice that you made and that had a second option worth a sentence. Each session and subagent logs \
+its own. It makes no card and no ring: the person reads it in the next digest. If a person sees the change on a \
+screen, set visible and give a screenshot. Give epic only if your brief names it, or if the tool asks for it: the tool \
+keeps the epic of the worktree. Do not guess it.
+- raise: one item for each stop, with title, body, options, recommendation, stop (the clause) and because. The tool \
+gives the IDs (D1, D2, ...) and returns them. Use only these IDs. Name an option by ID and key, such as D3a. Only the \
+session that the person talks to raises. A subagent or an orchestration worker sends a stop to its coordinator, with \
+the clause and its recommendation. Continue the work that a stop does not block.
+- raise with stop "${DIRECTION}": the one direction check of an epic, before most of its work is built. Give page: the \
+URL of a page with pictures.
 - update: change a decision when you refine it. Give the id and the changed fields.
-- rule: record the person's ruling when they give it.
+- rule: record the person's ruling when they give it. For an answer to a digest line, give id L14 and their words. Then \
+do the work and log it.
 - withdraw: close a decision that no longer applies. Give the reason in ruling.
 - list: return the open decisions of this worktree in full, and the 5 latest closed ones in one line each. Use it \
 after a compaction, and before you name an open ID that you did not raise in this context. Give ids to read given \
-decisions in full, of any status. Give before, and optionally limit, to page through older closed decisions.
+decisions, or lines of the digest, in full. Give before, and optionally limit, to page through older closed decisions.
+- digest: for the coordinator of an epic, or for a session with no coordinator when its work ends. It builds a page of \
+the log and names its directory and its build. Publish the directory to the one page of the epic. Then call digest \
+with published: the build. Its lines stay new until then. A digest does not ring.
 
 The transcript shows each raised decision in full at the call. Do not repeat the body in your reply: name the IDs.`
 
@@ -42,10 +59,17 @@ export const INPUT_SCHEMA = {
   type: 'object',
   properties: {
     action: { type: 'string', enum: [...ACTIONS] },
+    epic: {
+      type: 'string',
+      description:
+        'raise, log, digest: the directory of the epic in the log, such as "shop/previews". Take it from your brief. The ' +
+        'tool keeps it for the worktree, from earlier sessions too: with no brief, leave it out until the tool asks.',
+    },
+    published: { type: 'string', description: 'digest: the build that you published. Marks it and builds no page.' },
     ids: {
       type: 'array',
       items: { type: 'string' },
-      description: 'list: the decisions to return in full, such as ["D12"]. Not with before or limit.',
+      description: 'list: what to return in full, such as ["D12", "L14"]. Not with before or limit.',
     },
     before: { type: 'string', description: 'list: return only the closed decisions below this ID, such as D38.' },
     limit: {
@@ -59,7 +83,7 @@ export const INPUT_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          id: { type: 'string', description: 'Such as D3. Required for update, rule and withdraw. Not for raise.' },
+          id: { type: 'string', description: 'Such as D3. Required for update, rule and withdraw. rule also takes a digest line, such as L14.' },
           title: { type: 'string', description: 'One line. Required for raise.' },
           body: {
             type: 'string',
@@ -78,6 +102,24 @@ export const INPUT_SCHEMA = {
           },
           recommendation: { type: 'string', description: 'An option key, or a short text.' },
           ruling: { type: 'string', description: "rule: the person's ruling. withdraw: the reason." },
+          stop: { type: 'string', enum: [...STOPS], description: 'The stop clause. Required for raise.' },
+          because: { type: 'string', description: 'One sentence: why the clause applies. Required for raise.' },
+          page: { type: 'string', description: 'The URL of a page with pictures. Required for a direction check.' },
+          did: { type: 'string', description: 'log: what you did, in one sentence.' },
+          why: { type: 'string', description: 'log: the reason, in one clause.' },
+          other: { type: 'string', description: 'log: the option that you did not take.' },
+          undo: { type: 'string', description: 'log: how to undo it, such as a command or the pull request to revert.' },
+          ref: { type: 'string', description: 'log: the pull request, the commit or the file.' },
+          kind: { type: 'string', enum: [...KINDS], description: 'log: gate is a release or feature gate.' },
+          visible: { type: 'boolean', description: 'log: does a person see the change on a screen?' },
+          screenshot: { type: 'string', description: 'log, visible: the absolute path of a PNG or JPEG.' },
+          noScreenshot: { type: 'string', description: 'log, visible: why there is no screenshot.' },
+          alarm: {
+            type: 'string',
+            enum: [...ALARMS],
+            description:
+              'log: shows the line in red. waiver: you used an owner waiver. drift: the work left the plan. eval: an eval blocks.',
+          },
         },
       },
     },

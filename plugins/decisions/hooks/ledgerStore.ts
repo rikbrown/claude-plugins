@@ -3,15 +3,15 @@ import type { EngineInterface } from 'claude-code'
 
 import type { Ledger } from '../types'
 import { PANE } from './constants'
-import { EMPTY_LEDGER, isLedger, prune } from './ledger'
+import { EMPTY_LEDGER, isEmpty, prune, restore } from './ledger'
 
 // One store key a worktree: `ledger:<session root>`.
-const STORE_PREFIX = 'ledger:'
+export const STORE_PREFIX = 'ledger:'
 
 // The engine reads an atom only from a const of the file that uses it.
 const ledger = atom({ plugin: 'decisions', key: 'ledger' } as const, EMPTY_LEDGER)
 
-async function storeKey($: EngineInterface) {
+export async function storeKey($: EngineInterface) {
   return STORE_PREFIX + (await $.session.root())
 }
 
@@ -26,33 +26,41 @@ async function setLedger($: EngineInterface, value: Ledger) {
   }
 }
 
+export async function readStored($: EngineInterface, key: string): Promise<Ledger> {
+  return prune(restore(await $.store.get(key)), await $.clock.now())
+}
+
 // The stored ledger, which another session in the same worktree can also change.
 export async function load($: EngineInterface): Promise<Ledger> {
-  const stored = await $.store.get(await storeKey($))
-  const value = prune(isLedger(stored) ? stored : EMPTY_LEDGER, await $.clock.now())
+  const value = await readStored($, await storeKey($))
   await setLedger($, value)
 
   return value
 }
 
-export async function save($: EngineInterface, value: Ledger) {
-  const key = await storeKey($)
-  if (value.decisions.length === 0) {
-    await $.store.delete(key)
-  } else {
-    await $.store.set(key, value)
+type Edited<T> = ({ ledger: Ledger } & T) | { error: string }
+
+// Applies `edit` to the stored ledger. Two sessions in one worktree write the same key, so a write that another one
+// beat reads and edits again. An `error` writes nothing.
+export async function changeStored<T>(
+  $: EngineInterface,
+  key: string,
+  edit: (stored: Ledger) => Edited<T>,
+): Promise<Edited<T>> {
+  for (;;) {
+    const { value, version } = await $.store.get(key, { isVersioned: true })
+    const edited = edit(prune(restore(value), await $.clock.now()))
+    if ('error' in edited) return edited
+    const isStored = isEmpty(edited.ledger)
+      ? (await $.store.delete(key, { ifVersion: version })).isDeleted || version === 0
+      : (await $.store.set(key, edited.ledger, { ifVersion: version })).isSet
+    if (isStored) return edited
   }
-  await setLedger($, value)
 }
 
-// Deletes the ledgers of worktrees that no longer exist.
-export async function sweep($: EngineInterface) {
-  for (const key of await $.store.keys()) {
-    if (!key.startsWith(STORE_PREFIX)) continue
-    const exists = await $.fs.stat(key.slice(STORE_PREFIX.length)).then(
-      () => true,
-      () => false,
-    )
-    if (!exists) await $.store.delete(key)
-  }
+export async function change<T>($: EngineInterface, edit: (stored: Ledger) => Edited<T>): Promise<Edited<T>> {
+  const edited = await changeStored($, await storeKey($), edit)
+  if (!('error' in edited)) await setLedger($, edited.ledger)
+
+  return edited
 }
