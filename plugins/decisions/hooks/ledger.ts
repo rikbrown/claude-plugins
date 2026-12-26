@@ -107,6 +107,9 @@ export function parseRequest(input: Record<string, unknown>): Request | { error:
   if (!Array.isArray(items) || items.some(item => typeof item !== 'object' || item === null)) {
     return { error: 'items must be an array of objects.' }
   }
+  if (items.some(item => 'epic' in item)) {
+    return { error: 'epic goes beside items, not in an item. Nothing in this call was done.' }
+  }
 
   return { action, epic, items } as ChangeRequest | LogRequest
 }

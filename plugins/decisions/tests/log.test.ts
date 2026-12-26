@@ -356,6 +356,18 @@ test('an update that names another epic moves the decision, and closes it in the
   expect(check.deny).toBe('D2: it is the direction check of shop/typo. Withdraw it and raise it in shop/previews.')
 })
 
+test('an epic in an item is refused, also for a line, and nothing is written', async ($, on) => {
+  const { commands } = host(on)
+  await start($)
+  await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [stop] })
+  const count = commands.length
+  for (const [action, item] of [['update', { id: 'D1' }], ['log', line]] as const) {
+    const answer = await $.tool.call({ tool: TOOL, action, items: [{ ...item, epic: 'shop/other' }] })
+    expect(answer.deny).toBe('epic goes beside items, not in an item. Nothing in this call was done.')
+  }
+  expect(commands.length).toBe(count)
+})
+
 test('a refused raise takes back its own decision only, while another call writes', async ($, on) => {
   const release: (() => void)[] = []
   const { commands } = host(on, {
