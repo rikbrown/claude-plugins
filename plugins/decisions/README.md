@@ -44,6 +44,7 @@ empty mount point. To use a local directory as the root, make that file in it on
 - When the root is missing, or does not answer in 25 seconds, the tool keeps the record in the plugin's store and writes
   it at the next call, or at the next session start on that machine. A record that the log can never take, such as one
   with an unreadable picture, is refused with the reason.
+- An `update` that names another epic moves the decision: the log of the first epic shows it as withdrawn.
 
 The same log from a shell. Claude Code puts `decisions-log` on the PATH of its Bash tool; elsewhere use the full path of
 `bin/decisions-log`. `add` and `rule` read JSON on stdin. Keep the quotes of `'EOF'`: without them the shell runs a
@@ -64,8 +65,8 @@ decisions-log digest --epic shop/previews --publish 'publish-page "$1"'
 ```
 
 `digest` runs the publish command with the directory of the page as `$1`, so a scheduled job needs no Claude session. The
-lines count as shown only when that command exits 0. The command and its child processes end after 5 minutes, and the
-directory is deleted. `--help` prints each field.
+lines count as shown only when that command exits 0. The command and its child processes end after 5 minutes, or at a
+signal, and the directory is deleted. The output names each record that is not readable and each missing picture. `--help` prints each field.
 
 Exit codes: 0; 2 for a refused input; 75 when the root is missing or does not answer, so log again later; 1 for another
 error, such as a publish that failed or another digest that still runs.
@@ -133,6 +134,8 @@ Pick **user** scope.
   while the mod loads or reloads keeps its text bright and makes no reply at its end.
 - The tool cannot know whether a clause is true. The digest shows each stop with its clause and its reason, and counts the
   raises of the epic by clause.
-- While the root is missing, a second direction check of an epic passes.
+- While the root is missing, a second direction check of an epic is raised. The log refuses it when the root is back, and
+  the next result says so.
+- When something ends the `digest` command with SIGKILL, its publish command goes on with no time limit.
 - An open stop of a deleted worktree leaves the digest at the next session start on its machine.
 - Two sessions in one worktree share the ledger. A session reads the other's changes at its next prompt.

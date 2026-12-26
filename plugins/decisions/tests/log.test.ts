@@ -51,13 +51,15 @@ const oldDecision = {
 }
 const KEY = `ledger:${ROOT}`
 
-const refuse = (refusal: string) => ({ entries }: Command) => ({
-  stdout: JSON.stringify(entries.map(({ key }) => ({ key, refusal, problem: null, isNewEpic: false }))),
-})
+const refuse = (refusal: string) => refuseSome(() => true, refusal)
 // Refuses the entries that `isBad` picks, and takes the others.
-const refuseSome = (isBad: (entry: Entry, index: number) => boolean, refusal: string) => ({ entries }: Command) => ({
+const refuseSome = (isBad: (entry: Entry, index: number) => boolean, refusal: string, isWrongEpic = false) => ({ entries }: Command) => ({
   stdout: JSON.stringify(
-    entries.map((entry, index) => ({ key: entry.key, refusal: isBad(entry, index) ? refusal : null, problem: null, isNewEpic: false })),
+    entries.map((entry, index) => {
+      const isRefused = isBad(entry, index)
+
+      return { key: entry.key, refusal: isRefused ? refusal : null, isWrongEpic: isRefused && isWrongEpic, problem: null, isNewEpic: false }
+    }),
   ),
 })
 const events = (commands: Command[]) =>
@@ -114,7 +116,7 @@ test('a direction check needs a page and a call of its own', async ($, on) => {
   expect((await raise([direction])).result).toEqual(expect.stringMatching(/^Raised D1 /))
 })
 
-test('a direction check that the log refuses leaves the ledger as it was', async ($, on) => {
+test('a direction check that the log refuses is not in the ledger, and its epic holds', async ($, on) => {
   const { commands } = host(on, {
     answer: command => (commands.length === 1 ? refuse('D4 of other is the direction check of this epic.')(command) : undefined),
   })
@@ -122,8 +124,8 @@ test('a direction check that the log refuses leaves the ledger as it was', async
   await start($)
   const refused = await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [direction] })
   expect(refused.deny).toBe('Not raised: D4 of other is the direction check of this epic.')
-  expect((await $.tool.call({ tool: TOOL, action: 'list' })).result).toBe('The ledger of this worktree is empty.')
-  const raised = await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [stop] })
+  expect((await $.tool.call({ tool: TOOL, action: 'list' })).result).toBe('Epic: shop/previews\n\nThe ledger of this worktree is empty.')
+  const raised = await $.tool.call({ tool: TOOL, action: 'raise', items: [stop] })
   expect(raised.result).toEqual(expect.stringMatching(/^Raised D1 \(Send the vendor/))
 })
 
@@ -289,17 +291,92 @@ test('a raise and a ruling hold while the share is missing', async ($, on) => {
 test('a kept record that the log refuses later is named in the answer of that call', async ($, on) => {
   let isMissing = true
   const { commands } = host(on, {
-    answer: command => (isMissing ? missingShare() : refuseSome(({ isRetry }) => isRetry, 'screenshot: /x.png is not a file.')(command)),
+    answer: command =>
+      isMissing ? missingShare() : refuseSome(({ record }) => record.type === 'ruling', 'L99 is not a line of shop/previews.')(command),
   })
   await start($)
-  await $.tool.call({ tool: TOOL, action: 'log', epic: EPIC, items: [{ ...line, did: 'First' }] })
+  await $.tool.call({ tool: TOOL, action: 'rule', epic: EPIC, items: [{ id: 'L99', ruling: 'undo it' }] })
   isMissing = false
   const next = await $.tool.call({ tool: TOOL, action: 'log', items: [line] })
   expect(next.result).toEqual(
-    expect.stringContaining('The log refused a record that an earlier call kept. the line "First": screenshot: /x.png is not a file. Send it again.'),
+    expect.stringContaining(
+      'The log refused what an earlier call kept. the ruling on L99: L99 is not a line of shop/previews. Correct it and send it again.',
+    ),
   )
   await $.tool.call({ tool: TOOL, action: 'log', items: [line] })
   expect(commands.at(-1)!.entries).toHaveLength(1)
+})
+
+const BAD_EPIC = 'shop/plan.md'
+const refuseBadEpic = refuseSome(({ epic }) => epic === BAD_EPIC, 'shop/plan.md cannot be a directory of the log (ENOTDIR).', true)
+const entriesOf = ({ entries }: Command) =>
+  entries.map(({ epic, record }) => [epic, record.type === 'stop' ? `${record.decision} ${record.event}` : record.type])
+
+test('a call with an epic that can be no directory leaves the epic of the worktree', async ($, on) => {
+  const { commands } = host(on, { answer: refuseBadEpic })
+  noPanes(on)
+  await start($)
+  const raised = await $.tool.call({ tool: TOOL, action: 'raise', epic: BAD_EPIC, items: [stop] })
+  expect(raised.deny).toBe('Not raised: shop/plan.md cannot be a directory of the log (ENOTDIR).')
+  expect((await $.tool.call({ tool: TOOL, action: 'list' })).result).toBe('The ledger of this worktree is empty.')
+  await $.tool.call({ tool: TOOL, action: 'log', epic: EPIC, items: [line] })
+  await $.tool.call({ tool: TOOL, action: 'log', epic: BAD_EPIC, items: [line] })
+  await $.tool.call({ tool: TOOL, action: 'log', items: [line] })
+  expect(commands.at(-1)!.entries.map(({ epic }) => epic)).toEqual([EPIC])
+})
+
+test('a kept decision whose epic can be no directory goes to the log after an update with the right one', async ($, on) => {
+  let isMissing = true
+  const { commands } = host(on, { answer: command => (isMissing ? missingShare() : refuseBadEpic(command)) })
+  noPanes(on)
+  await start($)
+  await $.tool.call({ tool: TOOL, action: 'raise', epic: BAD_EPIC, items: [stop] })
+  isMissing = false
+  const logged = await $.tool.call({ tool: TOOL, action: 'log', epic: EPIC, items: [line] })
+  expect(logged.result).toEqual(expect.stringContaining('(ENOTDIR). Update D1 with the right epic.'))
+  const updated = await $.tool.call({ tool: TOOL, action: 'update', epic: EPIC, items: [{ id: 'D1' }] })
+  expect(updated.result).toEqual(expect.stringMatching(/^Updated D1\./))
+  expect(entriesOf(commands.at(-1)!)).toEqual([[EPIC, 'D1 updated']])
+  const moved = await $.tool.call({ tool: TOOL, action: 'update', epic: BAD_EPIC, items: [{ id: 'D1' }] })
+  expect(moved.deny).toEqual(expect.stringMatching(/Not in the log: .* Update D1 with the right epic\.$/))
+  await $.tool.call({ tool: TOOL, action: 'rule', items: [{ id: 'D1', ruling: 'D1a' }] })
+  expect(entriesOf(commands.at(-1)!)).toEqual([[EPIC, 'D1 ruled']])
+})
+
+test('an update that names another epic moves the decision, and closes it in the first one', async ($, on) => {
+  const { commands } = host(on)
+  await start($)
+  await $.tool.call({ tool: TOOL, action: 'raise', epic: 'shop/typo', items: [stop] })
+  await $.tool.call({ tool: TOOL, action: 'raise', items: [direction] })
+  await $.tool.call({ tool: TOOL, action: 'update', epic: EPIC, items: [{ id: 'D1' }] })
+  expect(entriesOf(commands.at(-1)!)).toEqual([[EPIC, 'D1 updated'], ['shop/typo', 'D1 withdrawn']])
+  const [here, there] = commands.at(-1)!.entries.map(({ record }) => (record.type === 'stop' ? record.uid : null))
+  expect(here).not.toBe(there)
+  const check = await $.tool.call({ tool: TOOL, action: 'update', epic: EPIC, items: [{ id: 'D2' }] })
+  expect(check.deny).toBe('D2: it is the direction check of shop/typo. Withdraw it and raise it in shop/previews.')
+})
+
+test('a refused raise takes back its own decision only, while another call writes', async ($, on) => {
+  const release: (() => void)[] = []
+  const { commands } = host(on, {
+    answer: command =>
+      new Promise(resolve => {
+        const isCheck = command.entries.some(({ record }) => record.type === 'stop' && record.stop === 'direction')
+        release.push(() => resolve(isCheck ? refuse('D4 of other is the direction check of this epic.')(command) : undefined))
+        if (release.length === 2) for (const end of release) end()
+        if (release.length > 2) resolve(undefined)
+      }),
+  })
+  noPanes(on)
+  await start($)
+  const [refused, logged] = await Promise.all([
+    $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [direction] }),
+    $.tool.call({ tool: TOOL, action: 'log', epic: EPIC, items: [line] }),
+  ])
+  expect(refused.deny).toEqual(expect.stringMatching(/^Not raised: D4 of other/))
+  expect(logged.result).toEqual(expect.stringMatching(/^Logged 1 line in/))
+  await $.tool.call({ tool: TOOL, action: 'log', items: [line] })
+  expect(commands.at(-1)!.entries.map(({ epic }) => epic)).toEqual([EPIC])
 })
 
 test('two calls at once each write their own record once', async ($, on) => {
@@ -438,6 +515,25 @@ test('a session start closes the open stops of a deleted worktree in the log', a
   expect(events(commands.slice(1))).toEqual(['withdrawn'])
   expect(store.has('ledger:' + GONE)).toBe(false)
   expect(store.has(KEY)).toBe(true)
+})
+
+test('a record of a deleted worktree that the log refuses is named in a toast', async ($, on) => {
+  const kept = { key: 'call:0', epic: EPIC, isKept: true, record: { type: 'ruling', at: 1, session: 'gone', line: 'L99', ruling: 'undo it' } }
+  const { clock, store } = host(on, {
+    answer: refuseSome(({ record }) => record.type === 'ruling', 'L99 is not a line of shop/previews.'),
+    stored: { ['ledger:' + GONE]: { ...goneLedger, pending: [kept] } },
+  })
+  const toasts: unknown[] = []
+  on('ui.toast', (_$, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  onlyMissing(on, [GONE])
+  await start($)
+  await clock.advance(0)
+  expect(toasts).toEqual(['Not in the log, from the deleted worktree gone: the ruling on L99: L99 is not a line of shop/previews.'])
+  expect(store.has('ledger:' + GONE)).toBe(false)
 })
 
 test('the sweep goes on after a ledger that the log does not take', async ($, on) => {

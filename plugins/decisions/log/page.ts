@@ -1,7 +1,8 @@
 import type { Alarm } from '../types/index.d.ts'
 import { KINDS, LIKELY_KINDS, isUrl, plural, stopWords } from './contract.ts'
 import { currentStops, isOpen, raisesByClause } from './store.ts'
-import type { Epic, Run, StoredLine, StoredRuling, StoredStop } from './store.ts'
+import type { Run } from './digests.ts'
+import type { Epic, StoredLine, StoredRuling, StoredStop } from './store.ts'
 
 const ALARM_WORDS: Record<Alarm, string> = { waiver: 'Owner waiver.', drift: 'Drift.', eval: 'Evals.' }
 const PASSED_AS_LIKELY = -1
@@ -96,15 +97,22 @@ strong{font-weight:600}small{display:block;color:var(--ink2);font-size:13.5px;ma
 .changed em{color:var(--accent);font-style:normal;font-weight:600}a{color:var(--accent)}
 summary{padding:12px 16px;cursor:pointer;color:var(--ink2);font-size:14px}`
 
-type Context = { numberOf: Map<string, number>; rulingOf: Map<string | undefined, StoredRuling>; news: Set<string> }
+// `pictures`: the files that the directory of the page holds.
+type Context = {
+  numberOf: Map<string, number>
+  rulingOf: Map<string | undefined, StoredRuling>
+  news: Set<string>
+  pictures: ReadonlySet<string>
+}
 
-function lineHtml(line: StoredLine, { numberOf, rulingOf, news }: Context): string {
+function lineHtml(line: StoredLine, { numberOf, rulingOf, news, pictures }: Context): string {
   const number = numberOf.get(line.id)!
   const ruling = rulingOf.get(line.id)
   const classes = [line.alarm && 'red', ruling && 'changed'].filter(Boolean).join(' ')
   const alarm = line.alarm ? `<b>${ALARM_WORDS[line.alarm]}</b> ` : ''
   const did = `${alarm}<strong>${escape(line.did)}</strong>`
-  const picture = line.shot && news.has(line.id) ? `<img src="shots/${escape(line.shot)}" alt="Screenshot of L${number}" loading="lazy">` : ''
+  const shot = line.shot && news.has(line.id) ? line.shot : null
+  const picture = shot && pictures.has(shot) ? `<img src="shots/${escape(shot)}" alt="Screenshot of L${number}" loading="lazy">` : ''
 
   return [
     `<article id="L${number}"${classes ? ` class="${classes}"` : ''}>`,
@@ -113,6 +121,7 @@ function lineHtml(line: StoredLine, { numberOf, rulingOf, news }: Context): stri
     `<small class="undo">Undo: ${escape(line.undo)}</small>`,
     `<small>Why: ${escape(line.why)}</small><small>Not taken: ${escape(line.other)}</small>`,
     line.noScreenshot ? `<small>No screenshot: ${escape(line.noScreenshot)}</small>` : '',
+    shot && !picture ? '<small>Picture not available</small>' : '',
     `<small>${reference(line.ref)} · ${escape(line.session)}</small></div></article>`,
   ].join('')
 }
@@ -129,12 +138,12 @@ const stopHtml = (stop: StoredStop) =>
 const section = (heading: string, rows: string[]) =>
   rows.length === 0 ? '' : `<h2>${heading} (${rows.length})</h2>${rows.join('')}`
 
-export function pageHtml(name: string, epic: Epic, at: number): string {
+export function pageHtml(name: string, epic: Epic, at: number, pictures: ReadonlySet<string>): string {
   const { earlier, fresh } = splitDigests(epic)
   const groups = groupLines(fresh)
   const rulingOf = lineRulings(epic)
   const news = newsOf(epic)
-  const context: Context = { numberOf: new Map([...epic.numbers].map(([number, id]) => [id, number])), rulingOf, news }
+  const context: Context = { numberOf: new Map([...epic.numbers].map(([number, id]) => [id, number])), rulingOf, news, pictures }
   const row = (line: StoredLine) => lineHtml(line, context)
   const open = currentStops(epic.stops).filter(isOpen)
   const example = inOrder(groups)[0]

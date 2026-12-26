@@ -42,7 +42,8 @@ session that the person talks to raises. A subagent or an orchestration worker s
 the clause and its recommendation. Continue the work that a stop does not block.
 - raise with stop "${DIRECTION}": the one direction check of an epic, before most of its work is built. Give page: the \
 URL of a page with pictures.
-- update: change a decision when you refine it. Give the id and the changed fields.
+- update: change a decision when you refine it. Give the id and the changed fields. With another epic, the decision \
+moves to it.
 - rule: record the person's ruling when they give it. For an answer to a digest line, give id L14 and their words. Then \
 do the work and log it.
 - withdraw: close a decision that no longer applies. Give the reason in ruling.

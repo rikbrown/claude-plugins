@@ -53,11 +53,18 @@ export const LIKELY_KINDS: readonly Kind[] = ['gate', 'product-ux']
 
 export const ALARMS = ['waiver', 'drift', 'eval'] as const satisfies readonly Alarm[]
 
-// A record on its way to the log. `isRetry`: the session already told the model that the record is kept, so a refusal
-// can reach no one.
+// A record on its way to the log. `isRetry`: an earlier call kept it, so its picture can be gone: the line is then
+// written without it.
 export type Entry = { key: string; epic: string; record: LogRecord; isRetry: boolean }
-// `refusal`: why the log never takes the record. `problem`: why it did not take it now.
-export type Outcome = { key: string; refusal: string | null; problem: string | null; isNewEpic: boolean }
+// `refusal`: why the log never takes the record. `isWrongEpic`: because its epic can be no directory. `problem`: why the
+// log did not take it now.
+export type Outcome = {
+  key: string
+  refusal: string | null
+  isWrongEpic: boolean
+  problem: string | null
+  isNewEpic: boolean
+}
 
 export const SHARE_MISSING_EXIT = 75
 

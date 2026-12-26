@@ -1,0 +1,96 @@
+import { mkdir, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { isTime } from './contract.ts'
+import { acted, ageOf, createOnce, list, listNumbers, readAll, readJson, requireShare, writeOnce } from './files.ts'
+import { HOLD_MS } from './limits.ts'
+
+// `lines` and `rulings`: the IDs that the page showed as new. `state`: a hash of all that it showed. `latest`: the number
+// of the last run when this one ended, which is higher than its own when another one took the epic.
+export type RunEnd = {
+  outcome: 'published' | 'failed' | 'unchanged'
+  latest: number
+  lines: string[]
+  rulings: string[]
+  state: string
+}
+// One run of `digest`. `end`: null while it runs, or when it stopped with no end.
+export type Run = { number: number; at: number; end: RunEnd | null }
+
+const numbersOf = (root: string, epic: string) => join(acted(root, epic), 'numbers')
+const runsOf = (root: string, epic: string) => join(acted(root, epic), 'digests')
+
+// The numbers that a digest gave. A number file that is empty is from a digest that stopped: its number stays unused.
+export async function readNumbers(root: string, epic: string): Promise<Map<number, string>> {
+  const directory = numbersOf(root, epic)
+  const names = (await listNumbers(directory)).map(String)
+  const found = await readAll(names, async name => [Number(name), await readFile(join(directory, name), 'utf8')] as const)
+  const byLine = new Map<string, number>()
+  for (const [number, id] of found) {
+    if (id !== '' && !byLine.has(id)) byLine.set(id, number)
+  }
+
+  return new Map([...byLine].map(([id, number]) => [number, id]))
+}
+
+// Gives each line without a number the next free one, in the given order. Only the digest that holds the epic calls it.
+export async function giveNumbers(root: string, epic: string, lineIds: string[]): Promise<Map<number, string>> {
+  const directory = numbersOf(root, epic)
+  await mkdir(directory, { recursive: true })
+  const numbers = await readNumbers(root, epic)
+  const numbered = new Set(numbers.values())
+  let next = (await listNumbers(directory)).at(-1) ?? 0
+  for (const id of lineIds.filter(candidate => !numbered.has(candidate))) {
+    do next += 1
+    while (!(await createOnce(join(directory, String(next)), id)))
+    numbers.set(next, id)
+  }
+
+  return numbers
+}
+
+const isIds = (value: unknown): value is string[] => Array.isArray(value) && value.every(id => typeof id === 'string')
+
+async function readEnd(path: string): Promise<RunEnd | null> {
+  const end = (await readJson(path)) as RunEnd | null
+
+  return end && isIds(end.lines) && isIds(end.rulings) && Number.isInteger(end.latest) ? end : null
+}
+
+export async function readRuns(root: string, epic: string): Promise<Run[]> {
+  const directory = runsOf(root, epic)
+  const names = new Set(await list(directory))
+
+  return readAll((await listNumbers(directory)).map(String), async name => {
+    // A run's file appears before its content.
+    const run = (await readJson(join(directory, name))) as { at?: unknown } | null
+    const end = names.has(`${name}-end.json`) ? await readEnd(join(directory, `${name}-end.json`)) : null
+
+    return { number: Number(name), at: isTime(run?.at) ? run.at : 0, end }
+  })
+}
+
+// Starts a digest, or says when the epic is free at the latest, while another one holds it. Only one process can make
+// the next number, so two digests never number, build, publish and mark at once.
+export async function startRun(root: string, epic: string): Promise<{ number: number } | { freeInMs: number }> {
+  const directory = runsOf(root, epic)
+  await mkdir(directory, { recursive: true })
+  const last = (await readRuns(root, epic)).at(-1)
+  const freeInMs = last && last.end === null ? HOLD_MS - (await ageOf(directory, String(last.number))) : 0
+  if (freeInMs > 0) return { freeInMs }
+  const number = (last?.number ?? 0) + 1
+
+  return (await createOnce(join(directory, String(number)), JSON.stringify({ at: Date.now() }))) ? { number } : { freeInMs: HOLD_MS }
+}
+
+// False: a later run took the epic, as after the sleep of this machine. The live page can then be the older one of the
+// two, so this end is a failure, and the next digest publishes again.
+export async function endRun(root: string, epic: string, number: number, end: Omit<RunEnd, 'latest'>): Promise<boolean> {
+  await requireShare(root)
+  const directory = runsOf(root, epic)
+  const latest = (await listNumbers(directory)).at(-1)!
+  const outcome = end.outcome === 'published' && latest !== number ? 'failed' : end.outcome
+  await writeOnce(directory, `${number}-end.json`, JSON.stringify({ ...end, outcome, latest }))
+
+  return latest === number
+}

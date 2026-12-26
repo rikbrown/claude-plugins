@@ -208,8 +208,10 @@ function clauseTestText(decisions: Decision[], epic: string | null): string | nu
   return `No stop clause: ${bare.map(({ id }) => id).join(', ')}. ${CLAUSE_TEST}\n${NO_CLAUSE_HELP}${epicHelp}`
 }
 
-export type Applied = { ledger: Ledger; touched: Decision[] } | { error: string }
-type Change = { epic: string | null; mention: string | null; now: number }
+// `left`: decisions that the call moved to another epic, as the log of the earlier one must show them.
+export type Applied = { ledger: Ledger; touched: Decision[]; left: Decision[] } | { error: string }
+// `named`: the epic that the call names, or null. `epic`: that one, or the epic of the worktree.
+type Change = { named: string | null; epic: string | null; mention: string | null; now: number }
 
 function raise(ledger: Ledger, items: Item[], { epic, mention, now }: Change): Applied {
   const checked = items.map(item => cardFields(item))
@@ -250,17 +252,29 @@ function raise(ledger: Ledger, items: Item[], { epic, mention, now }: Change): A
     uid: crypto.randomUUID(),
   }))
 
-  return { ledger: { ...ledger, next: ledger.next + items.length, decisions: [...ledger.decisions, ...touched], epic }, touched }
+  return { ledger: { ...ledger, next: ledger.next + items.length, decisions: [...ledger.decisions, ...touched], epic }, touched, left: [] }
 }
 
-function updated(current: Decision, item: Item, epic: string | null): Decision | { errors: string[] } {
+const EPIC_UNKNOWN = `the epic is not known. ${EPIC_HELP}`
+const isMoved = (current: Decision, named: string | null) =>
+  current.status === 'open' && current.epic !== null && named !== null && named !== current.epic
+
+// A decision that moves to another epic gets a new `uid`: it can come back to the first one, whose log has it closed.
+function updated(current: Decision, item: Item, { named, epic }: Change): Decision | { errors: string[] } {
   const { fields, errors } = cardFields(item)
-  const next: Decision = { ...current, ...fields, epic: current.epic ?? epic, uid: current.uid ?? crypto.randomUUID() }
+  const moves = isMoved(current, named)
+  const next: Decision = {
+    ...current,
+    ...fields,
+    epic: moves ? named : (current.epic ?? epic),
+    uid: moves ? crypto.randomUUID() : (current.uid ?? crypto.randomUUID()),
+  }
   const isBare = item.stop === undefined ? current.stop === null && current.status === 'open' : !isStop(item.stop)
   if (isBare) errors.push(`no stop clause. ${CLAUSE_TEST}\n${NO_CLAUSE_HELP}`)
   if (next.stop !== null) {
     if (next.because === null) errors.push(NO_BECAUSE)
-    if (next.epic === null) errors.push(`the epic is not known. ${EPIC_HELP}`)
+    if (next.epic === null) errors.push(EPIC_UNKNOWN)
+    if (moves && current.stop === DIRECTION) errors.push(`it is the direction check of ${current.epic}. Withdraw it and raise it in ${named}.`)
     if ((next.stop === DIRECTION) !== (current.stop === DIRECTION)) {
       errors.push('an update cannot make or end a direction check. Withdraw it and raise it again.')
     } else if (next.stop === DIRECTION && next.page === null) errors.push(DIRECTION_PAGE)
@@ -269,18 +283,28 @@ function updated(current: Decision, item: Item, epic: string | null): Decision |
   return errors.length > 0 ? { errors } : next
 }
 
-function closed(current: Decision, item: Item, action: 'rule' | 'withdraw'): Decision | { errors: string[] } {
+function closed(current: Decision, item: Item, action: 'rule' | 'withdraw', epic: string | null): Decision | { errors: string[] } {
   const isMissing = item.ruling === undefined || item.ruling === null || item.ruling === ''
   if (isMissing && action === 'rule') return { errors: ['rule needs the ruling.'] }
   const error = isMissing ? null : textError('ruling', item.ruling)
   if (error) return { errors: [error] }
+  if (current.stop !== null && current.epic === null && epic === null) return { errors: [EPIC_UNKNOWN] }
 
-  return { ...current, status: action === 'rule' ? 'ruled' : 'withdrawn', ruling: isMissing ? null : (item.ruling as string).trim() }
+  return { ...current, epic: current.epic ?? epic, status: action === 'rule' ? 'ruled' : 'withdrawn', ruling: isMissing ? null : (item.ruling as string).trim() }
 }
 
-function changeEach(ledger: Ledger, action: Exclude<ChangeAction, 'raise'>, items: Item[], { epic, mention, now }: Change): Applied {
+const withdrawn = (decision: Decision, reason: string, now: number): Decision => ({
+  ...decision,
+  status: 'withdrawn',
+  ruling: reason,
+  changedAt: now,
+})
+
+function changeEach(ledger: Ledger, action: Exclude<ChangeAction, 'raise'>, items: Item[], change: Change): Applied {
+  const { named, epic, mention, now } = change
   const decisions = [...ledger.decisions]
   const touched: Decision[] = []
+  const left: Decision[] = []
   const errors: string[] = []
   for (const item of items) {
     const line = typeof item.id === 'string' ? normaliseLineId(item.id) : null
@@ -291,11 +315,12 @@ function changeEach(ledger: Ledger, action: Exclude<ChangeAction, 'raise'>, item
     else if (index === -1) errors.push(`${id} is not in this worktree's ledger. Use list to see it.`)
     else {
       const current = decisions[index]!
-      const changed = action === 'update' ? updated(current, item, epic) : closed(current, item, action)
+      const changed = action === 'update' ? updated(current, item, change) : closed(current, item, action, epic)
       if ('errors' in changed) {
         errors.push(...changed.errors.map(error => `${id}: ${error}`))
         continue
       }
+      if (action === 'update' && isMoved(current, named)) left.push(withdrawn(current, `Moved to ${named}.`, now))
       const isKnown = mention === null || current.mentions.includes(mention)
       decisions[index] = { ...changed, mentions: isKnown ? current.mentions : [...current.mentions, mention], changedAt: now }
       touched.push(decisions[index])
@@ -305,7 +330,7 @@ function changeEach(ledger: Ledger, action: Exclude<ChangeAction, 'raise'>, item
     return { error: [...errors, ...(items.length > 1 ? ['Nothing in this call was changed.'] : [])].join('\n') }
   }
 
-  return { ledger: { ...ledger, decisions, epic }, touched }
+  return { ledger: { ...ledger, decisions, epic }, touched, left }
 }
 
 /**
@@ -315,7 +340,7 @@ function changeEach(ledger: Ledger, action: Exclude<ChangeAction, 'raise'>, item
 export function apply(ledger: Ledger, request: ChangeRequest, mention: string | null, now: number): Applied {
   const { action, items } = request
   if (items.length === 0) return { error: `${action} needs at least one item.` }
-  const change = { epic: request.epic ?? ledger.epic, mention, now }
+  const change = { named: request.epic, epic: request.epic ?? ledger.epic, mention, now }
 
   return action === 'raise' ? raise(ledger, items, change) : changeEach(ledger, action, items, change)
 }
@@ -352,12 +377,7 @@ export const WORKTREE_GONE = 'The worktree was removed.'
 
 // The ledger of a worktree that no longer exists: each open decision is withdrawn, once, so that the log closes it.
 export function closeAll(ledger: Ledger, session: string, now: number): Ledger {
-  const withdraw = (decision: Decision): Decision => ({
-    ...decision,
-    status: 'withdrawn',
-    ruling: WORKTREE_GONE,
-    changedAt: now,
-  })
+  const withdraw = (decision: Decision) => withdrawn(decision, WORKTREE_GONE, now)
   const open = ledger.decisions.filter(decision => decision.status === 'open')
   const decisions = ledger.decisions.map(decision => (decision.status === 'open' ? withdraw(decision) : decision))
 
@@ -366,8 +386,17 @@ export function closeAll(ledger: Ledger, session: string, now: number): Ledger {
   return keep(enqueue({ ...ledger, decisions }, `gone:${now}`, entries), entries.map((_, index) => entryKey(`gone:${now}`, index)))
 }
 
-// Takes back a call that the log refused in full: its new decisions, and the epic that it set.
-export function takeBack(ledger: Ledger, raised: string[], epic: { before: string | null; after: string | null }): Ledger {
+// Takes the epics that can be no directory from the ledger and its decisions: a later call then names the right one.
+export const forgetEpics = (ledger: Ledger, wrong: ReadonlySet<string>): Ledger => ({
+  ...ledger,
+  epic: ledger.epic !== null && wrong.has(ledger.epic) ? null : ledger.epic,
+  decisions: ledger.decisions.map(decision =>
+    decision.epic !== null && wrong.has(decision.epic) ? { ...decision, epic: null } : decision,
+  ),
+})
+
+// Takes back the decisions of a raise that the log refused.
+export function takeBack(ledger: Ledger, raised: string[]): Ledger {
   const decisions = ledger.decisions.filter(decision => !raised.includes(decision.id))
   const isLatest = raised.length > 0 && idNumber(raised.at(-1)!) === ledger.next - 1
 
@@ -375,7 +404,6 @@ export function takeBack(ledger: Ledger, raised: string[], epic: { before: strin
     ...ledger,
     decisions,
     next: isLatest ? idNumber(raised[0]!) : ledger.next,
-    epic: ledger.epic === epic.after ? epic.before : ledger.epic,
   }
 }
 
@@ -427,8 +455,24 @@ export const keep = (ledger: Ledger, keys: string[]): Ledger => ({
 })
 
 // What became of the records of one call. `problem`: why the log does not hold some of them yet, or null. `refusals`:
-// why it never takes one, by the record's place in the call. `dropped`: the same for kept records of earlier calls.
-export type Written = { problem: string | null; refusals: Map<number, string>; dropped: string[]; isNewEpic: boolean }
+// why it never takes one, by the record's place in the call. `isWrongEpic`: because of the epic. `dropped`: the refused
+// ones of the records that earlier calls kept.
+export type Written = {
+  problem: string | null
+  refusals: Map<number, string>
+  isWrongEpic: boolean
+  dropped: { reason: string; advice: string }[]
+  isNewEpic: boolean
+}
+
+// What the model does about a kept record that the log refuses.
+export function adviceOn(record: LogRecord, isWrongEpic: boolean): string {
+  if (record.type !== 'stop') return 'Correct it and send it again.'
+
+  return isWrongEpic
+    ? `Update ${record.decision} with the right epic.`
+    : `Correct ${record.decision} with update, or withdraw it.`
+}
 
 export function recordName(record: LogRecord): string {
   switch (record.type) {
@@ -450,7 +494,10 @@ export function placeText(epic: string, { problem, dropped, isNewEpic }: Written
         'Continue the work. If your work ends before that, name it in your last report.',
     )
   } else if (isNewEpic) sentences.push(`${epic} is a new directory: check the name.`)
-  if (dropped.length > 0) sentences.push(`The log refused a record that an earlier call kept. ${dropped.join(' ')} Send it again.`)
+  if (dropped.length > 0) {
+    const each = dropped.map(({ reason, advice }) => `${reason} ${advice}`)
+    sentences.push(`The log refused what an earlier call kept. ${each.join(' ')}`)
+  }
 
   return sentences.join(' ')
 }

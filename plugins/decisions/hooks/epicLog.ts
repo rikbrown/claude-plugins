@@ -2,7 +2,7 @@ import type { EngineInterface } from 'claude-code'
 
 import { SHARE_MISSING_EXIT } from '../log/contract.ts'
 import type { Entry, Outcome } from '../log/contract.ts'
-import { closeAll, dequeue, isOfCall, keep, recordName } from './ledger'
+import { adviceOn, closeAll, dequeue, forgetEpics, isOfCall, keep, recordName } from './ledger'
 import type { Written } from './ledger'
 import { STORE_PREFIX, changeStored, readStored } from './ledgerStore'
 
@@ -50,7 +50,14 @@ export async function flush($: EngineInterface, key: string, call: string | null
     .filter(entry => isOfCall(entry.key, call) || entry.isKept || now - entry.record.at > ORPHAN_MS)
     .map(({ key: entryKey, epic, record }) => ({ key: entryKey, epic, record, isRetry: !isOfCall(entryKey, call) }))
   const own = entries.filter(entry => !entry.isRetry).map(entry => entry.key)
-  const flushed: Flushed = { problem: null, refusals: new Map(), dropped: [], isNewEpic: false, isShareMissing: false }
+  const flushed: Flushed = {
+    problem: null,
+    refusals: new Map(),
+    isWrongEpic: false,
+    dropped: [],
+    isNewEpic: false,
+    isShareMissing: false,
+  }
   if (entries.length === 0) return flushed
   const written = await writeEntries($, entries)
   if ('problem' in written) {
@@ -64,14 +71,20 @@ export async function flush($: EngineInterface, key: string, call: string | null
   const waiting = new Set(call === null ? refused.map(entry => entry.key) : [])
   const settled = written.outcomes.filter(outcome => outcome.problem === null && !waiting.has(outcome.key))
   const done = new Set(settled.map(outcome => outcome.key))
-  await changeStored($, key, stored => ({ ledger: keep(dequeue(stored, done), own) }))
+  const wrongEpics = new Set(entries.filter(entry => done.has(entry.key) && outcomeOf.get(entry.key)!.isWrongEpic).map(entry => entry.epic))
+  await changeStored($, key, stored => ({ ledger: forgetEpics(keep(dequeue(stored, done), own), wrongEpics) }))
   const outcomes = own.flatMap(entryKey => outcomeOf.get(entryKey) ?? [])
 
   return {
     ...flushed,
     problem: written.outcomes.find(({ key: entryKey, problem }) => problem !== null && (call === null || own.includes(entryKey)))?.problem ?? null,
     refusals: new Map(outcomes.flatMap(({ refusal }, index) => (refusal === null ? [] : [[index, refusal] as const]))),
-    dropped: refused.map(({ key: entryKey, record }) => `${recordName(record)}: ${outcomeOf.get(entryKey)!.refusal}`),
+    isWrongEpic: outcomes.some(outcome => outcome.isWrongEpic),
+    dropped: refused.map(({ key: entryKey, record }) => {
+      const { refusal, isWrongEpic } = outcomeOf.get(entryKey)!
+
+      return { reason: `${recordName(record)}: ${refusal}`, advice: adviceOn(record, isWrongEpic) }
+    }),
     isNewEpic: outcomes.some(outcome => outcome.isNewEpic),
   }
 }
@@ -88,8 +101,12 @@ async function sweepLedger($: EngineInterface, key: string): Promise<{ isShareMi
   const isGone = !(await isThere($, root)) && (await isThere($, root.slice(0, root.lastIndexOf('/')) || '/'))
   const now = await $.clock.now()
   if (isGone) await changeStored($, key, stored => ({ ledger: closeAll(stored, baseName(root), now) }))
-  const { problem, isShareMissing } = await flush($, key, null)
-  if (isGone && problem === null) await $.store.delete(key)
+  const { problem, dropped, isShareMissing } = await flush($, key, null)
+  if (isGone && problem === null) {
+    // No later call can correct these records.
+    if (dropped.length > 0) await $.ui.toast(`Not in the log, from the deleted worktree ${baseName(root)}: ${dropped.map(({ reason }) => reason).join(' ')}`)
+    await $.store.delete(key)
+  }
 
   return { isShareMissing }
 }

@@ -1,30 +1,24 @@
 // The file work of `cli.ts`, in a process of its own.
 
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { parseArgs } from 'node:util'
 
 import type { LogRecord } from '../types/index.d.ts'
-import { ALARMS, EPIC_HELP, KINDS, SHARE_MISSING_EXIT, isEpic, normaliseLineId, parseLine } from './contract.ts'
+import { ALARMS, EPIC_HELP, KINDS, SHARE_MISSING_EXIT, isEpic, normaliseLineId, parseLine, plural } from './contract.ts'
 import type { Entry } from './contract.ts'
+import { endRun, giveNumbers, startRun } from './digests.ts'
+import type { RunEnd } from './digests.ts'
+import { ShareMissing, readAll } from './files.ts'
 import { dateTime, groupLines, inOrder, lastShown, newRulings, newsOf, pageHtml, splitDigests } from './page.ts'
-import {
-  ShareMissing,
-  currentStops,
-  endRun,
-  giveNumbers,
-  isOpen,
-  logRoot,
-  readEpic,
-  shotPath,
-  startRun,
-  stateHash,
-  writeEntries,
-} from './store.ts'
-import type { Epic, RunEnd, StoredLine } from './store.ts'
+import { currentStops, isOpen, logRoot, readEpic, readPicture, shotPath, stateHash, writeEntries } from './store.ts'
+import type { Epic, StoredLine } from './store.ts'
+
+// Each picture can have 10 MB.
+const PICTURE_POOL = 4
 
 const USAGE = `usage:
   decisions-log add --epic E [--session NAME] <<'EOF'
@@ -103,7 +97,7 @@ async function show(name: string, ids: string[]): Promise<string> {
 
 // Why the epic needs no new page, or null.
 function idleText(name: string, epic: Epic): string | null {
-  if (epic.lines.length === 0 && epic.stops.length === 0) return `${name} has no line and no stop. No page was built.`
+  if (epic.lines.length + epic.stops.length + epic.damaged.length === 0) return `${name} has no line and no stop. No page was built.`
   const last = lastShown(epic)
   if (last?.end!.outcome !== 'published' || last.end!.state !== stateHash(epic)) return null
   const { earlier, fresh } = splitDigests(epic)
@@ -124,10 +118,19 @@ async function buildPage(name: string, found: Epic): Promise<Built> {
   await mkdir(join(directory, 'shots'))
   const news = newsOf(epic)
   const shots = epic.lines.flatMap(({ id, shot }) => (shot && news.has(id) ? [shot] : []))
-  await Promise.all(
-    shots.map(shot => copyFile(shotPath(root, name, shot), join(directory, 'shots', shot)).catch(() => undefined)),
+  const copied = await readAll(
+    shots,
+    async shot => {
+      const picture = await readPicture(shotPath(root, name, shot))
+      if ('refusal' in picture) return []
+      await writeFile(join(directory, 'shots', shot), picture.bytes)
+
+      return [shot]
+    },
+    PICTURE_POOL,
   )
-  await writeFile(join(directory, 'index.html'), pageHtml(name, epic, Date.now()))
+  const pictures = new Set(copied.flat())
+  await writeFile(join(directory, 'index.html'), pageHtml(name, epic, Date.now(), pictures))
 
   const numberOf = new Map([...epic.numbers].map(([number, id]) => [id, number]))
   const open = currentStops(epic.stops).filter(isOpen)
@@ -135,6 +138,10 @@ async function buildPage(name: string, found: Epic): Promise<Built> {
     `Digest ${earlier.length + 1} of ${name}.`,
     `New lines: ${lines.length}. Red: ${groups.red.length}. Open stops: ${open.length}.`,
     ...groups.red.map(line => `Red L${numberOf.get(line.id)}: ${line.did}`),
+    ...epic.lines
+      .filter(({ id, shot }) => shot !== undefined && news.has(id) && !pictures.has(shot))
+      .map(({ id }) => `The picture of L${numberOf.get(id)} is not available.`),
+    ...epic.damaged.map(file => `Not readable: ${file}`),
   ]
 
   return { directory, lines, rulings: newRulings(epic).map(ruling => ruling.id), text: summary.join('\n') }
@@ -144,8 +151,12 @@ async function digest(epic: string, publish: string): Promise<Pick<Answer, 'text
   const root = logRoot()
   const idle = idleText(epic, await readEpic(root, epic))
   if (idle !== null) return { text: idle }
-  const number = await startRun(root, epic)
-  if (number === null) throw new Error(`Another digest of ${epic} is running.`)
+  const run = await startRun(root, epic)
+  if ('freeInMs' in run) {
+    const minutes = Math.ceil(run.freeInMs / 60_000)
+    throw new Error(`Another digest of ${epic} is running. If it stopped, a new one can start in ${plural(minutes, 'minute')}.`)
+  }
+  const { number } = run
   const end = (outcome: RunEnd['outcome'], state: string) =>
     endRun(root, epic, number, { outcome, lines: [], rulings: [], state })
   let state = ''

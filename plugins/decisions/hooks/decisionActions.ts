@@ -35,11 +35,19 @@ const join = (sentences: (string | null)[]) => sentences.filter(Boolean).join(' 
 
 type Epics = { before: string | null; after: string | null }
 
-// Writes the records of a call. A log that refuses all of them also takes back what the call did to the ledger.
+// Writes the records of a call. A log that refuses them takes back the raised decisions, and the epic when that is the
+// reason.
 async function send($: EngineInterface, call: Call, entries: LogEntry[], raised: string[], epic: Epics): Promise<Flushed & { isRefused: boolean }> {
   const written = await flush($, await storeKey($), call.id)
   const isRefused = entries.length > 0 && written.refusals.size === entries.length
-  if (isRefused) await change($, stored => ({ ledger: takeBack(stored, raised, epic) }))
+  const isRestored = written.isWrongEpic && epic.before !== epic.after
+  if (isRefused || isRestored) {
+    await change($, stored => {
+      const ledger = isRefused ? takeBack(stored, raised) : stored
+
+      return { ledger: isRestored ? { ...ledger, epic: ledger.epic ?? epic.before } : ledger }
+    })
+  }
 
   return { ...written, isRefused }
 }
@@ -74,7 +82,7 @@ export async function answerLog($: EngineInterface, request: LogRequest, call: C
   const { epic, before, entries } = kept
   const written = await send($, call, entries, [], { before, after: epic })
   const logged = loggedText(epic, entries.length, written)
-  const moved = written.isRefused ? null : movedText(before, epic)
+  const moved = written.isWrongEpic ? null : movedText(before, epic)
 
   return 'result' in logged ? { result: join([logged.result, moved]) } : { deny: join([logged.deny, moved]) }
 }
@@ -88,13 +96,14 @@ export async function answerChange($: EngineInterface, request: ChangeRequest, c
   const changed = await change<{ touched: Decision[]; epic: string | null; before: string | null; entries: LogEntry[] }>($, stored => {
     const applied =
       rulings.length > 0 && rest.length === 0
-        ? { ledger: { ...stored, epic: request.epic ?? stored.epic }, touched: [] }
+        ? { ledger: { ...stored, epic: request.epic ?? stored.epic }, touched: [], left: [] }
         : apply(stored, { ...request, items: rest }, call.mention, at)
     if ('error' in applied) return applied
     const { epic } = applied.ledger
     if (rulings.length > 0 && epic === null) return { error: `Not recorded: the epic is not known. ${EPIC_HELP}` }
     const entries = [
       ...stopEntries(applied.touched, action, session),
+      ...stopEntries(applied.left, 'withdraw', session),
       ...rulings.map(record => ({ epic: epic!, record })),
     ]
 
@@ -107,13 +116,18 @@ export async function answerChange($: EngineInterface, request: ChangeRequest, c
   const written = await send($, call, entries, raised, { before, after: epic })
   const refusals = [...written.refusals.values()].join(' ')
   const place = epic === null ? null : placeText(epic, written)
-  if (written.isRefused && action === 'raise') return { deny: join([`Not raised: ${refusals}`, place]) }
+  const moved = written.isWrongEpic ? null : movedText(before, epic)
+  if (written.isRefused && action === 'raise') return { deny: join([`Not raised: ${refusals}`, place, moved]) }
 
   const firstRuling = entries.length - rulings.length
   const recorded = rulings.filter((_, index) => !written.refusals.has(firstRuling + index))
   const done = [touched.length === 0 ? null : resultText(action, touched), recorded.length === 0 ? null : rulingText(recorded)]
-  if (refusals !== '') return { deny: join([...done, `Not in the log: ${refusals}`, place]) }
+  if (refusals !== '') {
+    const advice = written.isWrongEpic && touched.length > 0 ? `Update ${touched.map(({ id }) => id).join(', ')} with the right epic.` : null
+
+    return { deny: join([...done, `Not in the log: ${refusals}`, advice, place, moved]) }
+  }
   if (action === 'raise') await openPane($, false)
 
-  return { result: join([...done, place, movedText(before, epic)]) }
+  return { result: join([...done, place, moved]) }
 }

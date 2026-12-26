@@ -12,7 +12,8 @@ const ERRORS_MAX = 2000
 // A file call on a stalled network mount does not end, and Node cannot exit while one of its threads waits for it. So
 // the file work runs in a child, which this process can leave behind.
 function ask(job: Job, limitMs: number): Promise<Answer> {
-  const worker = fork(WORKER, [JSON.stringify(job)], { stdio: ['inherit', 'ignore', 'pipe', 'ipc'] })
+  // In a process group of its own: a Ctrl-C ends no write halfway, and a digest can still record its end.
+  const worker = fork(WORKER, [JSON.stringify(job)], { stdio: ['inherit', 'ignore', 'pipe', 'ipc'], detached: true })
   let errors = ''
   worker.stderr!.setEncoding('utf8').on('data', chunk => (errors = (errors + chunk).slice(-ERRORS_MAX)))
   const { promise, resolve } = Promise.withResolvers<Answer>()
@@ -34,8 +35,9 @@ function ask(job: Job, limitMs: number): Promise<Answer> {
 }
 
 // Why the publish failed, or null. The command gets a process group of its own, so that the time limit and a signal end
-// its children too: none of them can publish after this digest stops holding the epic.
-function runPublish(command: string, directory: string): Promise<string | null> {
+// its children too. Only a SIGKILL of this process leaves them, with no time limit.
+function runPublish(command: string, directory: string, stop: AbortSignal): Promise<string | null> {
+  if (stop.aborted) return Promise.resolve('did not start: a signal stopped the digest')
   const { promise, resolve } = Promise.withResolvers<string | null>()
   const child = spawn('/bin/sh', ['-c', command, 'publish', directory], {
     stdio: ['ignore', 'inherit', 'inherit'],
@@ -49,8 +51,7 @@ function runPublish(command: string, directory: string): Promise<string | null> 
       // The group has no process left.
     }
   }
-  // With a handler, a signal ends the publish and not this process, which then records the failure.
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, kill)
+  stop.addEventListener('abort', kill)
   const timer = setTimeout(kill, PUBLISH_LIMIT_MS)
   child.on('error', error => resolve(`did not start: ${error.message}`))
   child.on('close', (code, signal) => {
@@ -61,11 +62,22 @@ function runPublish(command: string, directory: string): Promise<string | null> 
   return promise.finally(() => clearTimeout(timer))
 }
 
+// With a handler, the first signal ends the publish and not this process, which then records the failure. In the build
+// it takes effect when the build ends.
+function stopSignal(): AbortSignal {
+  const stop = new AbortController()
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => stop.abort())
+
+  return stop.signal
+}
+
 async function run(argv: string[]): Promise<Answer> {
-  const answer = await ask({ argv }, argv[0] === 'digest' ? BUILD_LIMIT_MS : LIMIT_MS)
+  if (argv[0] !== 'digest') return ask({ argv }, LIMIT_MS)
+  const stop = stopSignal()
+  const answer = await ask({ argv }, BUILD_LIMIT_MS)
   if (!answer.built) return answer
   const { directory, publish, end } = answer.built
-  const failure = await runPublish(publish, directory)
+  const failure = await runPublish(publish, directory, stop)
   await rm(directory, { recursive: true, force: true })
   const ended = await ask({ end: { ...end, outcome: failure === null ? 'published' : 'failed' } }, LIMIT_MS)
   if (failure !== null) return { exitCode: 1, text: `The publish command ${failure}. The lines stay new.` }

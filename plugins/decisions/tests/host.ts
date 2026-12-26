@@ -12,7 +12,7 @@ type Ran = { exitCode: number; stdout: string; stderr: string }
 type Answer = Partial<Ran> | undefined
 export type Command = { argv: string[]; entries: Entry[] }
 
-const taken = (entries: Entry[]): Outcome[] => entries.map(({ key }) => ({ key, refusal: null, problem: null, isNewEpic: false }))
+const taken = (entries: Entry[]): Outcome[] => entries.map(({ key }) => ({ key, refusal: null, isWrongEpic: false, problem: null, isNewEpic: false }))
 
 export const missingShare = () => ({ exitCode: 75, stdout: '', stderr: 'not mounted' })
 
