@@ -1,0 +1,276 @@
+import { atom, read, update } from 'claude-code'
+import type { On, RenderElement } from 'claude-code'
+
+import type { Decision, Reply } from '../types'
+import { MARKS, PANE, REPLY_COLOR } from './constants'
+import { TOOL } from './decisionHooks'
+import { EMPTY_LEDGER, normaliseId, optionName, parseRequest, recommendationText } from './ledger'
+import type { Item } from './ledger'
+import { jump, jumpToReply, show, showReplies, toast } from './navigation'
+import { EMPTY_REPLIES, replyTitle } from './replies'
+import { truncate } from './text'
+
+const PANE_PAD_X = 1
+const TITLE_COLOR = '#ffffff'
+
+// The engine reads an atom only from a const of the file that uses it.
+const ledger = atom({ plugin: 'decisions', key: 'ledger' } as const, EMPTY_LEDGER)
+const replies = atom({ plugin: 'decisions', key: 'replies' } as const, EMPTY_REPLIES)
+const expanded = atom({ plugin: 'decisions', key: 'expanded' } as const, null)
+const showClosed = atom({ plugin: 'decisions', key: 'showClosed' } as const, false)
+
+export function registerDecisionViews(on: On) {
+  // The decision rows in the transcript: the call's own text, drawn as the person reads it.
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    if (e.props.tool !== TOOL || e.props.isErrored) return next(e)
+    const request = parseRequest((e.props.input ?? {}) as Record<string, unknown>)
+    if ('error' in request || request.action === 'list') return next(e)
+    const { Box, Text, Markdown } = $.ui.resolve(e)
+    const value = await read($, ledger)
+    const raised = value.decisions.filter(decision => decision.mentions[0] === e.props.tool_use_id)
+
+    const card = (item: Item, index: number) => {
+      const id = request.action === 'raise' ? (raised[index]?.id ?? 'D…') : (normaliseId(item.id ?? '') ?? '?')
+      if (request.action === 'rule' || request.action === 'withdraw') {
+        const mark = request.action === 'rule' ? MARKS.ruled : MARKS.withdrawn
+        const verb = request.action === 'rule' ? 'ruled' : 'withdrawn'
+
+        return (
+          <Text>
+            <Text bold>
+              {mark} {id} {verb}
+            </Text>
+            {item.ruling ? `: ${item.ruling}` : ''}
+          </Text>
+        )
+      }
+      const decision = { id, options: item.options ?? [], recommendation: item.recommendation ?? null } as Decision
+
+      return (
+        <Box flexDirection="column" marginBottom={1}>
+          <Text bold>
+            {request.action === 'raise' ? MARKS.open : '◇'} {id}
+            {request.action === 'update' ? ' updated' : ''}
+            {item.title ? `  ${item.title}` : ''}
+          </Text>
+          {item.body ? (
+            <Box paddingLeft={2}>
+              <Markdown text={item.body} />
+            </Box>
+          ) : null}
+          {(item.options ?? []).map(option => (
+            <Text>
+              {'  '}
+              <Text bold>{optionName(decision, option.key)}</Text> {option.label}
+              {option.key === item.recommendation ? <Text color="green"> ← recommended</Text> : ''}
+            </Text>
+          ))}
+          {item.recommendation && !(item.options ?? []).some(option => option.key === item.recommendation) ? (
+            <Text>
+              {'  '}Recommendation: {recommendationText(decision)}
+            </Text>
+          ) : null}
+        </Box>
+      )
+    }
+
+    return <Box flexDirection="column">{request.items.map(card)}</Box>
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const [value, answers] = await Promise.all([read($, ledger), read($, replies)])
+    const open = value.decisions.filter(decision => decision.status === 'open')
+    const unread = answers.items.filter(reply => !reply.isRead)
+    if (e.props.hasSurvey || (open.length === 0 && unread.length === 0)) return next(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
+
+    return (
+      <Box flexDirection="row" gap={1}>
+        {open.length > 0 ? <Text dimColor>{MARKS.open} Open:</Text> : null}
+        {open.map(decision => (
+          <Button key={`band-${decision.id}`} label={decision.id} plain onPress={() => void show($, decision)} />
+        ))}
+        {open.length > 0 && unread.length > 0 ? <Text dimColor>·</Text> : null}
+        {unread.length > 0 ? (
+          <Button key="band-unread" plain onPress={() => void showReplies($)}>
+            <Text color={REPLY_COLOR}>
+              {MARKS.reply} {unread.length} unread
+            </Text>
+          </Button>
+        ) : null}
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Button, Markdown, Text } = $.ui.resolve(e)
+    const [value, answers, shown, isClosedShown] = await Promise.all([
+      read($, ledger),
+      read($, replies),
+      read($, expanded),
+      read($, showClosed),
+    ])
+    const width = Math.max(10, e.props.bodyColumns - 2 * PANE_PAD_X)
+    if (value.decisions.length === 0 && answers.items.length === 0) {
+      return (
+        <Box paddingX={PANE_PAD_X}>
+          <Text dimColor>No decisions in this worktree and no replies in this session.</Text>
+        </Box>
+      )
+    }
+
+    // A click scrolls the transcript to the reply's row, and shows or hides its full text here.
+    const replyRow = (reply: Reply) => {
+      const prefix = `${MARKS.reply} ${reply.id}  `
+      const title = truncate(replyTitle(reply), width - prefix.length)
+
+      return (
+        <Button
+          key={`row-${reply.id}`}
+          plain
+          onPress={async () => {
+            await update($, expanded, id => (id === reply.id ? null : reply.id))
+            toast($, await jumpToReply($, reply))
+          }}
+        >
+          <Text color={REPLY_COLOR} dimColor={reply.isRead}>
+            {prefix}
+          </Text>
+          {reply.isRead ? (
+            <Text dimColor>{title}</Text>
+          ) : (
+            <Text bold color={TITLE_COLOR}>
+              {title}
+            </Text>
+          )}
+        </Button>
+      )
+    }
+    const replyDetail = (reply: Reply): RenderElement => (
+      <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
+        <Markdown text={reply.text} />
+      </Box>
+    )
+    const newestFirst = [...answers.items].reverse()
+    const replySection =
+      newestFirst.length === 0
+        ? []
+        : [
+            <Text dimColor>Replies · {newestFirst.length}</Text>,
+            ...newestFirst.flatMap(reply => [replyRow(reply), ...(shown === reply.id ? [replyDetail(reply)] : [])]),
+          ]
+
+    const detail = (decision: Decision): RenderElement => (
+      <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
+        {decision.status === 'open' ? (
+          <Markdown text={decision.body} />
+        ) : (
+          <Text>
+            {decision.status === 'ruled' ? 'Ruling' : 'Reason'}: {decision.ruling ?? '(none given)'}
+          </Text>
+        )}
+        {decision.status === 'open'
+          ? decision.options.map(option => {
+              const name = optionName(decision, option.key)
+              const isRecommended = option.key === decision.recommendation
+
+              // A Box inside the Button makes it a card, so the label wraps under itself, not under the option name.
+              return (
+                <Button
+                  key={`option-${decision.id}-${option.key}`}
+                  label={`${name} ${option.label}${isRecommended ? ' ←' : ''}`}
+                  plain
+                  onPress={() => void $.prompt.fill({ text: `${name} `, mode: 'insert' })}
+                >
+                  <Box flexDirection="row" gap={1}>
+                    <Box flexShrink={0}>
+                      <Text bold>{name}</Text>
+                    </Box>
+                    <Box flexShrink={1}>
+                      <Text wrap="wrap">
+                        {option.label}
+                        {isRecommended ? <Text color="green"> ←</Text> : ''}
+                      </Text>
+                    </Box>
+                  </Box>
+                </Button>
+              )
+            })
+          : null}
+        {decision.mentions.length > 1 ? (
+          <Button
+            key={`raised-${decision.id}`}
+            label="↑ where it was first raised"
+            plain
+            dimColor
+            onPress={async () => toast($, await jump($, decision, 'raised'))}
+          />
+        ) : null}
+      </Box>
+    )
+
+    // A click scrolls the transcript to the decision's latest row, and shows or hides its full text here.
+    const row = (decision: Decision) => {
+      const prefix = `${MARKS[decision.status]} ${decision.id}  `
+      const title = truncate(decision.title, width - prefix.length)
+
+      return (
+        <Button
+          key={`row-${decision.id}`}
+          plain
+          onPress={async () => {
+            await update($, expanded, id => (id === decision.id ? null : decision.id))
+            toast($, await jump($, decision, 'latest'))
+          }}
+        >
+          <Text dimColor>{prefix}</Text>
+          {decision.status === 'open' ? (
+            <Text bold color={TITLE_COLOR}>
+              {title}
+            </Text>
+          ) : (
+            <Text dimColor>{title}</Text>
+          )}
+        </Button>
+      )
+    }
+
+    const rowsOf = (status: Decision['status']) => value.decisions.filter(decision => decision.status === status)
+    const rowsWithDetail = (rows: Decision[]) =>
+      rows.flatMap(decision => [row(decision), ...(shown === decision.id ? [detail(decision)] : [])])
+
+    const open = rowsOf('open')
+    // The ruled and withdrawn sections are hidden until a click on either heading shows both.
+    const closed = (status: Exclude<Decision['status'], 'open'>, heading: string) => {
+      const rows = rowsOf(status)
+      if (rows.length === 0) return []
+
+      return [
+        <Button
+          key={`heading-${status}`}
+          label={`${isClosedShown ? '▾' : '▸'} ${heading} · ${rows.length}`}
+          plain
+          dimColor
+          onPress={() => void update($, showClosed, isShown => !isShown)}
+        />,
+        ...(isClosedShown ? rowsWithDetail(rows) : []),
+      ]
+    }
+
+    return (
+      <Box flexDirection="column" paddingX={PANE_PAD_X}>
+        {value.decisions.length === 0 ? null : open.length === 0 ? (
+          <Text dimColor>No open decisions.</Text>
+        ) : (
+          [
+            <Text dimColor>Open · {open.length}</Text>,
+            ...rowsWithDetail(open),
+          ]
+        )}
+        {closed('ruled', 'Ruled')}
+        {closed('withdrawn', 'Withdrawn')}
+        {replySection}
+      </Box>
+    )
+  })
+}
