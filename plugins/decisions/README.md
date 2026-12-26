@@ -1,11 +1,28 @@
 # decisions
 
-Keeps a ledger of the decisions that Claude asks you to make, so that "D1–D6 are still open" never points 300 turns
-up the transcript, and keeps the answers that Claude gives you easy to find.
+Claude acts on its own recommendation and logs the choice. It asks you only for a **stop**: a change that reaches users,
+data, people outside, the budget, privacy or one of your rulings. The plugin keeps a ledger of the stops, a log of the
+choices with a digest page, and the answers that Claude gives you.
 
-- Claude records each decision with the `decisions` tool: title, full text, options and a recommendation. The tool
-  gives the IDs (`D1`, `D2`, …), so Claude cannot use an ID that the ledger does not have.
-- The transcript draws each raised decision in full at the call, with its options as `D3a`, `D3b`.
+## Stops
+
+- Claude raises a decision with the `decisions` tool: title, full text, options, a recommendation, the clause that makes
+  it a stop, and one sentence that says why the clause applies. The clauses are in [`log/contract.ts`](log/contract.ts):
+
+  | Clause | The change |
+  | --- | --- |
+  | a | reaches users outside the staff, or widens a gate beyond the staff |
+  | b | destroys production data, or is a migration that cannot be reversed |
+  | c | sends a message, a post or a form to a person or a vendor |
+  | d | spends above the budget of the run |
+  | e | changes the privacy, security or legal position |
+  | f | overturns a ruling of yours, or cuts scope that you asked for |
+  | direction | is the one direction check of an epic, with a page of pictures |
+
+- A raise with no clause is refused. The refusal gives Claude the clause test, and says to act and log if no clause
+  applies. A subagent cannot raise: it reports the stop to its session.
+- The tool gives the IDs (`D1`, `D2`, …), so Claude cannot use an ID that the ledger does not have.
+- The transcript draws each raised decision in full at the call, with its clause and its options as `D3a`, `D3b`.
 - The band above the prompt shows the open IDs. Click one to open it in the pane and jump to it.
 - The **Decisions** pane lists the open decisions. Ruled and withdrawn decisions are hidden until you click the
   `▸ Ruled` or `▸ Withdrawn` heading. Click a row to scroll the transcript to where Claude last raised or changed it,
@@ -14,6 +31,49 @@ up the transcript, and keeps the answers that Claude gives you easy to find.
 - The tool's `list` gives Claude the open decisions in full and the 5 latest closed ones in one line each. Claude asks
   for older closed decisions with `before`, and for a decision in full with `ids`.
 - `/decisions` shows or hides the pane. `/decisions D3` shows D3 and jumps to it.
+
+## The log and the digest
+
+Each session and subagent logs a choice that had a second option: what it did, why, the other option, how to undo it, the
+reference and the kind. A line makes no card and no ring.
+
+The log of an epic is a directory of small files, `<root>/<epic>/acted/`, that sessions on several machines share. The
+epic is a path such as `shop/previews`: Claude gives it once, and the plugin keeps it for the worktree. The root is `~/.shared`, or
+`DECISIONS_LOG_ROOT`. It must hold the file `.agent-share-ready`, which tells a mounted share from an empty mount point.
+To use a local directory as the root, make that file in it once.
+
+- `digest` builds one static page of the new lines: red ones first (an owner waiver, drift from the plan, an eval that
+  blocks), then the lines that you are most likely to change, then the routine ones, then the open stops of every session
+  of the epic. A visible change has its screenshot. Earlier digests are folded below.
+- Claude publishes the page and marks its build. A line stays new until a build that held it is marked. When nothing
+  changed, no page is built.
+- Each line has a number. Answer with it, such as "L14: undo it". Claude records your words with `rule`, and the next
+  digest shows the line struck through.
+- When the root is missing, or does not answer in 25 seconds, the tool keeps the record in the plugin's store and writes
+  it at the next call, or at the next session start on that machine.
+
+The same log from a shell. Claude Code puts `decisions-log` on the PATH of its Bash tool; elsewhere use the full path of
+`bin/decisions-log`:
+
+```sh
+decisions-log add --epic shop/previews --kind naming --visible no \
+  --did "Kept the short label" --why "It fits on a phone" --other "The long label" --undo "Revert #12" --ref "#12"
+decisions-log digest --epic shop/previews --publish 'publish-page "$1"'
+decisions-log show --epic shop/previews L14
+decisions-log rule --epic shop/previews L14 --ruling "undo it"
+```
+
+`digest --publish` runs your publish command with the directory of the page as `$1`, and marks the build when that
+command exits 0, so a scheduled job needs no Claude session. Exit codes: 0; 2 for a refused input; 75 when the root is
+missing or does not answer, so log again later; 1 for another error.
+
+| Variable | Use |
+| --- | --- |
+| `DECISIONS_LOG_ROOT` | The root of the log. Default: `~/.shared` |
+| `DECISIONS_LOG_TIMEOUT_MS` | The time limit of a command. Default: 25000. A digest gets 5 times that |
+| `DECISIONS_LOG_NODE` | The Node to use. Default: Homebrew's, then the one on the PATH |
+
+The command needs Node 22.18 or later.
 
 ## Replies
 
@@ -46,7 +106,7 @@ One ledger for each worktree (the session's project root), kept across sessions,
 withdrawn decision stays for 7 days. The IDs start again at `D1` when the ledger is empty.
 
 It is a Claude Code **mod**: a plugin of function hooks. Mods are an early-access feature, so a Claude Code update can
-change the API under it. Tested on Claude Code 2.1.317.
+change the API under it. Tested on Claude Code 2.1.358.
 
 ## Install
 
@@ -68,4 +128,8 @@ Pick **user** scope.
   is refused.
 - The dim text and the reply at the end of a turn need the rows from the time that the mod is loaded. A turn that runs
   while the mod loads or reloads keeps its text bright and makes no reply at its end.
+- The tool cannot know whether a clause is true. The digest shows each stop with its clause and its reason, and counts the
+  raises of the epic by clause.
+- While the root is missing, a second direction check of an epic passes.
+- An open stop of a deleted worktree leaves the digest at the next session start on its machine.
 - Two sessions in one worktree share the ledger. A session reads the other's changes at its next prompt.

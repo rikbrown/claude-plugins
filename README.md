@@ -19,7 +19,7 @@ Pick **user** scope. In sessions that are already open, run `/reload-plugins`.
 | [`jump-to-last-prompt`](plugins/jump-to-last-prompt/README.md) | Scroll the fullscreen transcript to your last prompt with /last or a key chord. |
 | [`conn-retry`](plugins/conn-retry/README.md) | Retry with exponential backoff when a response dies on "Connection lost mid-response". |
 | [`self-compact`](plugins/self-compact/README.md) | A tool that lets Claude run /compact on its own session, then resume with a prompt it writes, and a reminder to use it when the context is large. |
-| [`decisions`](plugins/decisions/README.md) | A ledger of the decisions Claude asks you to make, and its answers to you drawn as replies: a pane, a band of open IDs and unread replies, and a chord to jump to each. |
+| [`decisions`](plugins/decisions/README.md) | Claude acts and logs its choices, with a digest page for each epic, and asks you only for a stop. A pane and a band show the open stops and the unread replies, with a chord to jump to each. |
 | [`copy-quote`](plugins/copy-quote/README.md) | A [Copy] button under each reply that quotes a draft, which copies the draft without the quote bars. |
 | [`agent-row-model`](plugins/agent-row-model/README.md) | Shows each subagent's model and effort in its row of the agent list, with its elapsed time and tokens. |
 | [`permission-triage`](plugins/permission-triage/README.md) | Decides each Bash permission prompt, so no unattended session waits on one: allows an rm inside the worktree or a temp directory, denies the rest, and leaves the privacy check's prompts to the person. |
