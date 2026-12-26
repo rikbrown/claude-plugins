@@ -1,0 +1,13 @@
+#!/bin/sh
+# A version-manager shim on PATH selects node from the `.prototools` or `.nvmrc` of the cwd, which can pin a node
+# without type stripping. So a fixed install is tried first, and PATH last.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+cli="$(dirname "$self")/../log/cli.ts"
+for node in "${DECISIONS_LOG_NODE:-}" /opt/homebrew/bin/node /usr/local/bin/node; do
+  if [ -n "$node" ] && [ -x "$node" ]; then exec "$node" "$cli" "$@"; fi
+done
+exec node "$cli" "$@"

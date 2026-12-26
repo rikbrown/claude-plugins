@@ -1,3 +1,55 @@
+// A stop clause, by its letter in `log/contract.ts`, or the direction check.
+export type Stop = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'direction'
+export type Kind =
+  | 'gate'
+  | 'product-ux'
+  | 'scope'
+  | 'process'
+  | 'architecture'
+  | 'other'
+  | 'eval'
+  | 'merge'
+  | 'database'
+  | 'naming'
+export type Alarm = 'waiver' | 'drift' | 'eval'
+
+// `session`: the name of the worktree.
+export type Common = { at: number; session: string }
+
+export type LogLine = Common & {
+  type: 'line'
+  kind: Kind
+  did: string
+  why: string
+  other: string
+  undo: string
+  ref: string
+  // Whether a person sees the change on a screen.
+  visible: boolean
+  // A path on the machine of the writer. The command copies the picture to the log.
+  screenshot?: string
+  noScreenshot?: string
+  alarm?: Alarm
+}
+
+export type StopEvent = Common & {
+  type: 'stop'
+  event: 'raised' | 'updated' | 'ruled' | 'withdrawn'
+  decision: string
+  raisedAt: number
+  stop: Stop
+  because: string
+  page: string | null
+  title: string
+  recommendation: string | null
+  ruling: string | null
+}
+
+// What the person said about a line of a digest.
+export type LineRuling = Common & { type: 'ruling'; line: string; ruling: string }
+
+export type LogRecord = LogLine | StopEvent | LineRuling
+
 export type DecisionStatus = 'open' | 'ruled' | 'withdrawn'
 
 // `key` is a letter; the pane and the transcript name the option `D3a`.
