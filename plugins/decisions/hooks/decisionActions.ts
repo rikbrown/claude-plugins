@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { EPIC_HELP } from '../log/contract.ts'
+import { EPIC_HELP, isLive } from '../log/contract.ts'
 import type { Decision } from '../types'
 import { baseName, flush, runLog } from './epicLog'
 import type { Flushed } from './epicLog'
@@ -21,7 +21,7 @@ import {
 import type { ChangeRequest, ListQuery, LogEntry, LogRequest } from './ledger'
 import { change, load, storeKey } from './ledgerStore'
 import { openPane } from './navigation'
-import { raisedTexts } from './sameWork'
+import { liveText, raisedTexts } from './sameWork'
 
 type Answer = { result: string } | { deny: string }
 
@@ -88,13 +88,15 @@ export async function answerLog($: EngineInterface, request: LogRequest, call: C
   return 'result' in logged ? { result: join([logged.result, moved]) } : { deny: join([logged.deny, moved]) }
 }
 
+const liveIds = (decisions: Decision[]) => new Set(decisions.filter(({ title }) => isLive(title)).map(({ id }) => id))
+
 export async function answerChange($: EngineInterface, request: ChangeRequest, call: Call): Promise<Answer> {
   const { action } = request
   const { at, session } = await common($)
   const split = action === 'rule' ? splitRulings(request.items, { at, session }) : { rulings: [], rest: request.items }
   if ('error' in split) return { deny: split.error }
   const { rulings, rest } = split
-  const changed = await change<{ touched: Decision[]; epic: string | null; before: string | null; entries: LogEntry[] }>($, stored => {
+  const changed = await change<{ touched: Decision[]; wasLive: Set<string>; epic: string | null; before: string | null; entries: LogEntry[] }>($, stored => {
     const applied =
       rulings.length > 0 && rest.length === 0
         ? { ledger: { ...stored, epic: request.epic ?? stored.epic }, touched: [], left: [] }
@@ -108,11 +110,11 @@ export async function answerChange($: EngineInterface, request: ChangeRequest, c
       ...rulings.map(record => ({ epic: epic!, record })),
     ]
 
-    return { ledger: enqueue(applied.ledger, call.id, entries), touched: applied.touched, epic, before: stored.epic, entries }
+    return { ledger: enqueue(applied.ledger, call.id, entries), touched: applied.touched, wasLive: liveIds(stored.decisions), epic, before: stored.epic, entries }
   })
   if ('error' in changed) return { deny: changed.error }
 
-  const { touched, epic, before, entries } = changed
+  const { touched, wasLive, epic, before, entries } = changed
   const raised = action === 'raise' ? touched.map(decision => decision.id) : []
   const written = await send($, call, entries, raised, { before, after: epic })
   const refusals = [...written.refusals.values()].join(' ')
@@ -129,8 +131,13 @@ export async function answerChange($: EngineInterface, request: ChangeRequest, c
     return { deny: join([...done, `Not in the log: ${refusals}`, advice, place, moved]) }
   }
   const result = join([...done, place, moved])
-  if (action !== 'raise') return { result }
-  await openPane($, false)
+  if (action === 'raise') {
+    // The cards are raised: a pane that does not open must not make the session raise them again.
+    await openPane($, false).catch(() => undefined)
 
-  return { result: [result, ...(await raisedTexts($, touched, written))].join('\n\n') }
+    return { result: [result, ...(await raisedTexts($, touched, written))].join('\n\n') }
+  }
+  const nowLive = touched.filter(({ id, status, title }) => status === 'open' && isLive(title) && !wasLive.has(id))
+
+  return { result: [result, ...nowLive.map(decision => liveText(decision, false))].join('\n\n') }
 }

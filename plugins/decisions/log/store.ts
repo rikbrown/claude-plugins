@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { DIRECTION, EPIC_HELP, groupOpen, isEpic, parseRecord, refsOf, stopWords } from './contract.ts'
+import { DIRECTION, EPIC_HELP, groupOpen, isEpic, isEpicPart, parseRecord, refsOf, stopWords } from './contract.ts'
 import type { LineRuling, LogLine, LogRecord, StopEvent } from '../types/index.d.ts'
 import type { Entry, OpenStop, Outcome } from './contract.ts'
 import { readNumbers, readRuns } from './digests.ts'
@@ -36,7 +36,14 @@ export const shotPath = (root: string, epic: string, shot: string) => join(acted
 
 const hash = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16)
 
-const EVENT_CODES: Record<StopEvent['event'], string> = { raised: '0', updated: '1', ruled: '2', withdrawn: '3' }
+// `code`: in the file name. `rank`: the order that events have, whatever their times say.
+const EVENTS: Record<StopEvent['event'], { code: string; rank: number; isClosing: boolean }> = {
+  raised: { code: '0', rank: 0, isClosing: false },
+  updated: { code: '1', rank: 1, isClosing: false },
+  ruled: { code: '2', rank: 2, isClosing: true },
+  withdrawn: { code: '3', rank: 2, isClosing: true },
+}
+const CLOSING_CODES = Object.values(EVENTS).flatMap(({ code, isClosing }) => (isClosing ? [code] : []))
 const CARD_LENGTH = 8
 
 // A second try of the same record gives the same file: a line leaves its time out, because a shell makes a new one.
@@ -51,7 +58,7 @@ function recordId(record: LogRecord): string {
       // The card, its event, then the rest: a listing shows which cards are closed. See `openNames`.
       return (
         hash(record.uid).slice(0, CARD_LENGTH) +
-        EVENT_CODES[record.event] +
+        EVENTS[record.event].code +
         hash([record.uid, record.event, record.at]).slice(CARD_LENGTH + 1)
       )
     case 'ruling':
@@ -192,7 +199,7 @@ const stopNames = (names: string[]) => names.filter(name => name.startsWith('sto
 function openNames(names: string[]): string[] {
   const start = 'stop-'.length
   const cardOf = (name: string) => name.slice(start, start + CARD_LENGTH)
-  const isClosing = (name: string) => Number(name[start + CARD_LENGTH]) >= Number(EVENT_CODES.ruled)
+  const isClosing = (name: string) => CLOSING_CODES.includes(name[start + CARD_LENGTH]!)
   const stops = stopNames(names)
   const opened = new Set(stops.filter(name => !isClosing(name)).map(cardOf))
   const closed = new Set(stops.filter(isClosing).map(cardOf))
@@ -229,20 +236,18 @@ export async function readEpic(root: string, epic: string): Promise<Epic> {
   }
 }
 
-const RANK: Record<StopEvent['event'], number> = { raised: 0, updated: 1, ruled: 2, withdrawn: 2 }
-
 // The last event of each decision, by the order that events have and then by time: the clock of a machine can step back.
 export function currentStops(stops: StoredStop[]): StoredStop[] {
   const last = new Map<string, StoredStop>()
   for (const stop of stops) {
     const other = last.get(stop.uid)
-    if (!other || (RANK[stop.event] - RANK[other.event] || stop.at - other.at) > 0) last.set(stop.uid, stop)
+    if (!other || (EVENTS[stop.event].rank - EVENTS[other.event].rank || stop.at - other.at) > 0) last.set(stop.uid, stop)
   }
 
   return [...last.values()]
 }
 
-export const isOpen = (stop: StopEvent) => stop.event === 'raised' || stop.event === 'updated'
+export const isOpen = (stop: StopEvent) => !EVENTS[stop.event].isClosing
 
 export const openStops = (stops: StoredStop[]) =>
   groupOpen(currentStops(stops).filter(isOpen), ({ decision, title, holds, raisedAt }) => ({ id: decision, title, holds, raisedAt }))
@@ -256,7 +261,7 @@ async function findEpics(root: string): Promise<string[]> {
     const found = await readAll(level, async path => ({ path, names: await listDirectories(join(root, path)) }))
     epics.push(...found.filter(({ path, names }) => isEpic(path) && names.includes(ACTED)).map(({ path }) => path))
     level = found.flatMap(({ path, names }) =>
-      names.filter(name => name !== ACTED && !name.startsWith('.')).map(name => (path === '' ? name : `${path}/${name}`)),
+      names.filter(name => name !== ACTED && isEpicPart(name)).map(name => (path === '' ? name : `${path}/${name}`)),
     )
   }
 

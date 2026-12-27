@@ -4,15 +4,15 @@ import type { OpenStop } from '../log/contract.ts'
 import type { Command } from './host'
 import { EPIC, KEY, TOOL, host, missingShare, start } from './host'
 
-const card = { title: 'Merge #34044 with no walk?', body: 'Why.', holds: 'nothing', stop: 'c', because: 'It sends a message.' }
+const card = { title: 'Merge #12 with no walk?', body: 'Why.', holds: 'nothing', stop: 'c', because: 'It sends a message.' }
 const theirs = {
-  id: 'D9', title: 'May #34044 merge?', body: 'Text.', options: [], recommendation: null, status: 'open', ruling: null, mentions: [], raisedAt: 500, changedAt: 500,
+  id: 'D9', title: 'May #12 merge?', body: 'Text.', options: [], recommendation: null, status: 'open', ruling: null, mentions: [], raisedAt: 500, changedAt: 500,
   stop: 'c', because: 'It sends.', page: null, epic: 'shop/other', uid: 'u9',
 }
-const OTHER = '/tmp/ai-flow'
+const OTHER = '/tmp/other-work'
 const other = (...decisions: object[]) => ({ ['ledger:' + OTHER]: { next: 10, epic: 'shop/other', pending: [], decisions } })
 const onShare = (fields: Partial<OpenStop> = {}): OpenStop => ({
-  uid: 'u7', id: 'D7', session: 'far', epic: 'shop/far/deep', title: 'Arm #34044?', raisedAt: 400, refs: ['#34044'], ...fields,
+  uid: 'u7', id: 'D7', session: 'far', epic: 'shop/far/deep', title: 'Arm #12?', raisedAt: 400, refs: ['#12'], ...fields,
 })
 const share = (...stops: OpenStop[]) => ({ argv }: Command) => (argv[1] === 'stops' ? { stdout: JSON.stringify(stops) } : undefined)
 const isThere = (on: Parameters<typeof host>[0], gone: string[] = []) =>
@@ -20,8 +20,8 @@ const isThere = (on: Parameters<typeof host>[0], gone: string[] = []) =>
 
 const HEADING = 'Open stops of other sessions name the same work:'
 const RULE =
-  'One question gets one card. Where theirs stays: withdraw yours, do not ring for it, and tell that session what waits here. Where yours stays: keep it, and tell that session to ' +
-  'withdraw its card if it has not done so. For another question about the same work, keep both.'
+  'One question gets one card. Where theirs stays: tell that session what waits here, then withdraw yours and do not ring for it. ' +
+  'If you cannot reach that session, keep yours and ring. Where yours stays: keep it, and tell that session to withdraw its card if it has not done so. For another question about the same work, keep both.'
 const linesOf = (result: unknown) => String(result).split('\n').filter(row => row.startsWith('- '))
 
 test('a raise lists the open card of another worktree, and which one stays', async ($, on) => {
@@ -31,13 +31,13 @@ test('a raise lists the open card of another worktree, and which one stays', asy
   const raise = (item: object) => $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [item] })
   expect((await raise(card)).result).toBe(
     [
-      'Raised D1 (Merge #34044 with no walk?). Use only these IDs. Continue the work that they do not block.',
-      [HEADING, '- D1 (#34044): D9 of ai-flow in shop/other, "May #34044 merge?". If it is the same question, theirs stays.', RULE].join('\n'),
+      'Raised D1 (Merge #12 with no walk?). Use only these IDs. Continue the work that they do not block.',
+      [HEADING, '- D1 (#12): D9 of other-work in shop/other, "May #12 merge?", raised 0 minutes ago. If it is the same question, theirs stays.', RULE].join('\n'),
     ].join('\n\n'),
   )
-  expect(commands.at(-1)!.argv.slice(1)).toEqual(['stops', '#34044'])
+  expect(commands.at(-1)!.argv.slice(1)).toEqual(['stops', '#12'])
   const live = (await raise({ ...card, live: true })).result as string
-  expect(linesOf(live)).toEqual(['- D2 (#34044): D9 of ai-flow in shop/other, "May #34044 merge?". If it is the same question, yours stays.'])
+  expect(linesOf(live)).toEqual(['- D2 (#12): D9 of other-work in shop/other, "May #12 merge?", raised 0 minutes ago. If it is the same question, yours stays.'])
   expect(live.indexOf(HEADING)).toBeLessThan(live.indexOf('D2 is live in production. Ring for it now'))
 })
 
@@ -69,14 +69,14 @@ test('two worktrees that raise at once keep the same card', async ($, on) => {
 })
 
 test('a batch with a live duplicate, another question and an unrelated stop', async ($, on) => {
-  host(on, { stored: other({ ...theirs, title: 'LIVE: Checks are off since #34044' }, { ...theirs, id: 'D10', uid: 'u10', title: 'Who tests #35000?', raisedAt: 2000 }) })
+  host(on, { stored: other({ ...theirs, title: 'LIVE: Checks are off since #12' }, { ...theirs, id: 'D10', uid: 'u10', title: 'Who tests #13?', raisedAt: 2000 }) })
   isThere(on)
   await start($)
-  const items = [{ ...card, live: true }, { ...card, title: 'Ship #35000 today?' }, { ...card, title: 'Email the vendor?' }]
+  const items = [{ ...card, live: true }, { ...card, title: 'Ship #13 today?' }, { ...card, title: 'Email the vendor?' }]
   const result = (await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items })).result as string
   expect(linesOf(result)).toEqual([
-    '- D1 (#34044): D9 of ai-flow in shop/other, "LIVE: Checks are off since #34044". If it is the same question, theirs stays.',
-    '- D2 (#35000): D10 of ai-flow in shop/other, "Who tests #35000?". If it is the same question, yours stays.',
+    '- D1 (#12): D9 of other-work in shop/other, "LIVE: Checks are off since #12", raised 0 minutes ago. If it is the same question, theirs stays.',
+    '- D2 (#13): D10 of other-work in shop/other, "Who tests #13?", raised 0 minutes ago. If it is the same question, yours stays.',
   ])
   expect(result.split('\n\n').at(-1)).toEqual(expect.stringMatching(/^D1 is live in production\. If you keep it, ring for it now, in a ring of its own, /))
 })
@@ -87,7 +87,7 @@ test('a card from before the clauses matches, with no epic', async ($, on) => {
   isThere(on)
   await start($)
   const { result } = await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [card] })
-  expect(linesOf(result)).toEqual(['- D1 (#34044): D9 of ai-flow, "May #34044 merge?". If it is the same question, theirs stays.'])
+  expect(linesOf(result)).toEqual(['- D1 (#12): D9 of other-work, "May #12 merge?", raised 0 minutes ago. If it is the same question, theirs stays.'])
 })
 
 test('a card of another machine matches, and one that this machine knows takes its state from the ledger', async ($, on) => {
@@ -99,8 +99,8 @@ test('a card of another machine matches, and one that this machine knows takes i
   await start($)
   const { result } = await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [card] })
   expect(linesOf(result)).toEqual([
-    '- D1 (#34044): D7 of far in shop/far/deep, "Arm #34044?". If it is the same question, theirs stays.',
-    '- D1 (#34044): D9 of ai-flow in shop/other, "May #34044 merge?". If it is the same question, theirs stays.',
+    '- D1 (#12): D7 of far in shop/far/deep, "Arm #12?", raised 0 minutes ago. If it is the same question, theirs stays.',
+    '- D1 (#12): D9 of other-work in shop/other, "May #12 merge?", raised 0 minutes ago. If it is the same question, theirs stays.',
   ])
 })
 
@@ -109,7 +109,7 @@ test('own cards and those of a deleted worktree do not match', async ($, on) => 
   isThere(on, [OTHER])
   await start($)
   const { result } = await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [card] })
-  expect(result).toBe('Raised D4 (Merge #34044 with no walk?). Use only these IDs. Continue the work that they do not block.')
+  expect(result).toBe('Raised D4 (Merge #12 with no walk?). Use only these IDs. Continue the work that they do not block.')
 })
 
 test('the list has 5 matches, pull requests before tickets, and counts the others', async ($, on) => {
@@ -127,7 +127,7 @@ test('a raise that names no work searches nothing, and other actions do not sear
   const { commands } = host(on)
   await start($)
   await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [{ ...card, title: 'Email the vendor?' }] })
-  await $.tool.call({ tool: TOOL, action: 'update', items: [{ id: 'D1', title: 'Email about #12?' }] })
+  await $.tool.call({ tool: TOOL, action: 'update', items: [{ id: 'D1', title: 'Email about #14?' }] })
   expect(commands.map(({ argv }) => argv[1])).toEqual(['write', 'write'])
 })
 
@@ -157,4 +157,27 @@ test('a raise whose write found the share missing does not search the share', as
   expect(commands.map(({ argv }) => argv[1])).toEqual(['write'])
   expect(linesOf(result)).toHaveLength(1)
   expect(result).toEqual(expect.stringContaining('The stops of other machines were not searched: the share is not mounted, or does not answer. D1 is raised: do not raise it again.'))
+})
+
+test('a match says how old the card is', async ($, on) => {
+  const HOUR = 60 * 60 * 1000
+  const aged = [59 * 60 * 1000, HOUR, 47 * HOUR, 90 * 24 * HOUR].map((age, index) => onShare({ uid: 'a' + index, raisedAt: 1000 - age }))
+  host(on, { answer: share(...aged) })
+  await start($)
+  const { result } = await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [card] })
+  expect(linesOf(result).map(line => /raised (.*) ago/.exec(line)?.[1])).toEqual(['90 days', '47 hours', '1 hour', '59 minutes'])
+})
+
+test('the pane opens before the search', async ($, on) => {
+  const openedAtSearch: number[] = []
+  const { opened } = host(on, {
+    answer: ({ argv }) => {
+      if (argv[1] === 'stops') openedAtSearch.push(opened.length)
+
+      return undefined
+    },
+  })
+  await start($)
+  await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [card] })
+  expect(openedAtSearch).toEqual([1])
 })

@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { isLive, isPullRequest } from '../log/contract.ts'
+import { isLive, isPullRequest, plural } from '../log/contract.ts'
 import type { OpenStop } from '../log/contract.ts'
 import type { Decision } from '../types'
 import { baseName, isGone, ledgerKeys, rootOf, runJson } from './epicLog'
@@ -59,13 +59,23 @@ const matchesOf = (raised: Decision[], stops: OpenStop[]): Match[] =>
         Number(right.refs.some(isPullRequest)) - Number(left.refs.some(isPullRequest)) || byStay(left.theirs, right.theirs),
     )
 
-function matchText(matches: Match[]): string | null {
+const MINUTE_MS = 60 * 1000
+const HOUR_MS = 60 * MINUTE_MS
+const DAY_MS = 24 * HOUR_MS
+
+function ageText(ms: number): string {
+  if (ms < HOUR_MS) return plural(Math.max(0, Math.floor(ms / MINUTE_MS)), 'minute')
+
+  return ms < 2 * DAY_MS ? plural(Math.floor(ms / HOUR_MS), 'hour') : plural(Math.floor(ms / DAY_MS), 'day')
+}
+
+function matchText(matches: Match[], now: number): string | null {
   if (matches.length === 0) return null
   const lines = matches.slice(0, SHOWN_MAX).map(({ mine, theirs, refs, isMineKept }) => {
     const place = theirs.epic === null ? theirs.session : `${theirs.session} in ${theirs.epic}`
 
     return (
-      `- ${mine.id} (${refs.join(', ')}): ${theirs.id} of ${place}, "${theirs.title}". ` +
+      `- ${mine.id} (${refs.join(', ')}): ${theirs.id} of ${place}, "${theirs.title}", raised ${ageText(now - theirs.raisedAt)} ago. ` +
       `If it is the same question, ${isMineKept ? 'yours' : 'theirs'} stays.`
     )
   })
@@ -75,8 +85,8 @@ function matchText(matches: Match[]): string | null {
     'Open stops of other sessions name the same work:',
     ...lines,
     ...(hidden > 0 ? [`- ${hidden} more ${hidden === 1 ? 'is' : 'are'} not shown.`] : []),
-    'One question gets one card. Where theirs stays: withdraw yours, do not ring for it, and tell that session what waits ' +
-      'here. Where yours stays: keep it, and tell that session to withdraw its card if it has not done so. For another ' +
+    'One question gets one card. Where theirs stays: tell that session what waits here, then withdraw yours and do not ' +
+      'ring for it. If you cannot reach that session, keep yours and ring. Where yours stays: keep it, and tell that session to withdraw its card if it has not done so. For another ' +
       'question about the same work, keep both.',
   ].join('\n')
 }
@@ -88,7 +98,7 @@ function ringSummary(title: string): string {
   return plain.length > SUMMARY_MAX ? `${plain.slice(0, SUMMARY_MAX - 1)}…` : plain
 }
 
-const liveText = ({ id, title, stop }: Decision, isContested: boolean) =>
+export const liveText = ({ id, title, stop }: Decision, isContested: boolean) =>
   `${id} is live in production. ${isContested ? 'If you keep it, ring' : 'Ring'} for it now, in a ring of its own, with reason ${stop} ` +
   `and this text: "${ringSummary(title)}". Then build the fix before other work. Only the part that clause (${stop}) covers waits for the ruling.`
 
@@ -120,5 +130,5 @@ export async function raisedTexts($: EngineInterface, raised: Decision[], writte
   const isContested = ({ id }: Decision) => matches.some(({ mine, isMineKept }) => mine.id === id && !isMineKept)
   const live = raised.filter(({ title }) => isLive(title)).map(decision => liveText(decision, isContested(decision)))
 
-  return [matchText(matches), ...live, missed].filter(text => text !== null)
+  return [matchText(matches, await $.clock.now()), ...live, missed].filter(text => text !== null)
 }

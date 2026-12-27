@@ -3,7 +3,7 @@ import type { Decision } from '../types'
 
 type Given = { title?: unknown; body?: unknown; live?: unknown; holds?: unknown }
 type Stored = Pick<Decision, 'title' | 'body'>
-type CardText = Partial<Stored> & { errors: string[]; isHoldsGiven: boolean }
+type CardText = Partial<Stored> & { errors: string[] }
 
 // The title and the body that the ledger stores for the fields of an item, each when the item changes it, and what is
 // wrong with the fields. A mark that the item does not name stays as `current` has it.
@@ -16,12 +16,12 @@ export function cardText({ title, body, live, holds }: Given, current: Stored | 
     return value === undefined || error !== null ? undefined : (value as string).trim()
   }
   const checkLength = (field: 'title' | 'body', text: string, mark: string) => {
-    const error = textError(field, text)
-    if (error !== null) errors.push(`${error.slice(0, -1)}, ${mark} included.`)
+    const error = textError(field, text, mark)
+    if (error !== null) errors.push(error)
 
     return text
   }
-  const result: CardText = { errors, isHoldsGiven: holds !== undefined }
+  const result: CardText = { errors }
 
   const newTitle = check('title', title)
   const given = newTitle === undefined ? null : splitTitle(newTitle)
@@ -38,7 +38,6 @@ export function cardText({ title, body, live, holds }: Given, current: Stored | 
 
   const newBody = check('body', body)
   const parts = newBody === undefined ? null : splitBody(newBody)
-  if (parts !== null && parts.holds !== null) result.isHoldsGiven = true
   const field = check('holds', holds)
   const line = parts === null || parts.holds === null ? undefined : check('holds', parts.holds)
   if (field?.includes('\n')) errors.push('holds must be one line.')

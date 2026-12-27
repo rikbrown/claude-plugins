@@ -9,6 +9,7 @@ import {
   normaliseLineId,
   parseLine,
   plural,
+  recordHolds,
   refsOf,
   splitBody,
   stopWords,
@@ -161,8 +162,8 @@ function checkOptions(options: unknown): string | null {
 type Fields = Partial<Pick<Decision, 'title' | 'body' | 'options' | 'recommendation' | 'because' | 'page'>> & { stop?: Stop }
 
 // The checked fields of the card that an item sets, and what is wrong with the others.
-function cardFields(item: Item, current: Decision | null): { fields: Fields; errors: string[]; isHoldsGiven: boolean } {
-  const { errors, isHoldsGiven, ...fields }: Fields & ReturnType<typeof cardText> = cardText(item, current)
+function cardFields(item: Item, current: Decision | null): { fields: Fields; errors: string[] } {
+  const { errors, ...fields }: Fields & ReturnType<typeof cardText> = cardText(item, current)
   for (const field of ['because', 'page'] as const) {
     const value = item[field]
     if (value === undefined) continue
@@ -182,7 +183,7 @@ function cardFields(item: Item, current: Decision | null): { fields: Fields; err
   else if (item.options !== undefined) fields.options = item.options as DecisionOption[]
   if (isStop(item.stop)) fields.stop = item.stop
 
-  return { fields, errors, isHoldsGiven }
+  return { fields, errors }
 }
 
 const NO_HOLDS = 'holds is missing: one line that names the pull requests and the work that wait on the ruling, or "nothing".'
@@ -223,10 +224,10 @@ type Change = { named: string | null; epic: string | null; mention: string | nul
 function raise(ledger: Ledger, items: Item[], { epic, mention, now }: Change): Applied {
   const checked = items.map(item => cardFields(item, null))
   const errors = items.flatMap((item, index) => {
-    const { fields, errors: wrong, isHoldsGiven } = checked[index]!
+    const { fields, errors: wrong } = checked[index]!
     if (item.id !== undefined) wrong.push('raise gives the IDs: leave id out.')
     for (const field of ['title', 'body'] as const) if (item[field] === undefined) wrong.push(`${field} is missing.`)
-    if (!isHoldsGiven) wrong.push(NO_HOLDS)
+    if (item.holds === undefined && splitBody(String(item.body)).holds === null) wrong.push(NO_HOLDS)
     if (fields.stop && item.because === undefined) wrong.push(NO_BECAUSE)
     if (fields.stop === DIRECTION && item.page === undefined) wrong.push(DIRECTION_PAGE)
     if (fields.stop === DIRECTION && items.length > 1) wrong.push('raise the direction check in a call of its own.')
@@ -361,11 +362,7 @@ export const groupDecisions = (decisions: Decision[]) =>
     ({ id, title, body, raisedAt }) => ({ id, title, holds: splitBody(body).holds, raisedAt }),
   )
 
-export function openInOrder(ledger: Ledger): Decision[] {
-  const { live, work, nothing } = groupDecisions(ledger.decisions)
-
-  return [...live, ...work, ...nothing]
-}
+export const openInOrder = (ledger: Ledger) => groupDecisions(ledger.decisions).all
 
 export type LogEntry = { epic: string; record: LogRecord }
 
@@ -389,7 +386,7 @@ export function stopEntries(decisions: Decision[], action: ChangeAction, session
       title,
       recommendation: recommendationText(decision),
       ruling,
-      holds: splitBody(body).holds,
+      holds: recordHolds(body),
       refs: decisionRefs(decision),
     }
 

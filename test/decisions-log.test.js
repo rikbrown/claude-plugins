@@ -675,13 +675,13 @@ test('a file with a huge number or a long hold does not stop a digest', withRoot
 }));
 
 test('the references of a text are its pull requests and its tickets, each once', () => {
-  const text = 'After #34044, https://example.com/o/r/pull/12#discussion_r7 and ENG-56539 (ENG-56539, #34044). Not UTF-8, &#39; or #19a.';
-  assert.deepEqual(refsOf(text), ['#34044', '#12', 'ENG-56539']);
+  const text = 'After #34, https://example.com/o/r/pull/12#discussion_r7, some-org/shop.js#56 and ENG-78 (ENG-78, #34). Not UTF-8, &#39;, #19a, a#9 or https://example.com/a/b#9.';
+  assert.deepEqual(refsOf(text), ['#34', '#12', '#56', 'ENG-78']);
 });
 
-test('open cards of one time are in the order of their IDs', () => {
-  const cards = ['D10', 'D9'].map(id => ({ id, title: id, holds: '#1', raisedAt: 5 }));
-  assert.deepEqual(groupOpen(cards, card => card).work.map(({ id }) => id), ['D9', 'D10']);
+test('open cards are in the order of their times, and those of one time in the order of their IDs', () => {
+  const cards = [['D2', 6], ['D10', 5], ['D9', 5]].map(([id, raisedAt]) => ({ id, title: id, holds: '#1', raisedAt }));
+  assert.deepEqual(groupOpen(cards, card => card).work.map(({ id }) => id), ['D9', 'D10', 'D2']);
 });
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -708,6 +708,7 @@ test('stops gives the open stops of every epic that name the work, of any age an
   assert.deepEqual(found[1], { uid: 'b', id: 'D1', session: 'one', epic: 'shop/a/b', title: 'Arm it?', raisedAt: 1000, refs: ['#12', 'ENG-10'] });
   assert.deepEqual((await stopsOf(log, 'ENG-10', '#99')).map(({ uid }) => uid), ['b']);
   assert.equal((await log(['stops'])).code, 2);
+  assert.equal((await log(['stops', '#12', '12'])).code, 2);
 }));
 
 test('stops reads the open cards only, and passes over a damaged file and a closed directory', withRoot(async ({ root, log, acted, files }) => {
@@ -740,10 +741,11 @@ test('a record of version 0.3.0 has a random name and no holds: stops and the di
   assert.match((await digest()).html, /Open stops \(2\)/);
 }));
 
-test('a stop with a wrong holds or refs is refused', withRoot(async ({ root }) => {
+test('a stop with a wrong holds is refused, and a reference of an unknown form is left out', withRoot(async ({ root }) => {
   assert.equal(await refusalOf(root, stop({ holds: 3 })), 'holds must be text.');
-  assert.equal(await refusalOf(root, stop({ refs: ['<b>'] })), 'refs must be a list of pull requests and tickets.');
-  assert.equal(await refusalOf(root, stop({ refs: '#1' })), 'refs must be a list of pull requests and tickets.');
+  await writeEntries(root, [entry(stop({ uid: 'a', refs: ['<b>', '#1', 3] })), entry(stop({ uid: 'b', refs: '#1' }))]);
+  const { stops } = await readEpic(root, EPIC);
+  assert.deepEqual(stops.sort((left, right) => (left.uid < right.uid ? -1 : 1)).map(({ refs }) => refs), [['#1'], []]);
 }));
 
 test('the digest has live stops above every line, then the others in the order of the pane', withRoot(async ({ root, digest }) => {

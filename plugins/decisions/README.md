@@ -17,9 +17,10 @@ choices with a digest page, and the answers that Claude gives you.
 - Open cards have one order in the pane, the band, `list` and the digest: live, then the cards that work waits on, then
   the cards that hold nothing, each oldest first. A card with no `Holds:` line counts as one that work waits on.
 - A raise that names a pull request (`#12`) or a ticket (`ENG-34`) lists the open cards of other sessions that name the
-  same one, and says which card stays: a live one, then the earlier one. It looks in the ledgers of this machine and in
+  same one, with their age, and says which card stays: a live one, then the earlier one. It looks in the ledgers of this machine and in
   the log of every epic. The raise is not refused: two questions about one pull request can both be right.
-- The result for a live card tells Claude to ring for that card alone, and to build the fix first.
+- The result of a raise or an update that makes a card live tells Claude to ring for that card alone, and to build the
+  fix first.
 - A raise with no clause is refused. The refusal gives Claude the clause test, and says to act and log if no clause
   applies. A subagent cannot raise: it reports the stop to its session.
 - The tool gives the IDs (`D1`, `D2`, …), so Claude cannot use an ID that the ledger does not have.

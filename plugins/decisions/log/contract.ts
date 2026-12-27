@@ -68,12 +68,15 @@ export type Outcome = {
 
 export const SHARE_MISSING_EXIT = 75
 
-const EPIC = /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*){1,3}$/i
+const EPIC_PART = '[a-z0-9][a-z0-9._-]*'
+const EPIC = new RegExp(`^${EPIC_PART}(/${EPIC_PART}){1,3}$`, 'i')
+const PART = new RegExp(`^${EPIC_PART}$`, 'i')
 export const EPIC_HELP =
   'epic is the directory of the work below the log root, such as "shop/previews". Take it from your brief. With no ' +
   'brief, use <project>/<ticket or branch>, such as "shop/eng-101". The command makes the directory.'
 
 export const isEpic = (value: unknown): value is string => typeof value === 'string' && EPIC.test(value)
+export const isEpicPart = (name: string) => PART.test(name)
 
 export function normaliseLineId(raw: string): string | null {
   const match = /^\s*l(\d+)\s*$/i.exec(raw)
@@ -83,7 +86,7 @@ export function normaliseLineId(raw: string): string | null {
 
 // The text form of two facts of a card: a version that does not know the fields shows them too, because they are its text.
 const LIVE = 'LIVE:'
-const HOLDS = /^[*_]*Holds:[*_]*(.*)$/
+const HOLDS = /^[*_]*Holds:[*_]*(.*?)[*_]*$/
 
 export const isLive = (title: string) => title.startsWith(LIVE)
 export const splitTitle = (title: string) =>
@@ -101,7 +104,7 @@ export const holdsLine = (holds: string) => `Holds: ${holds}`
 export const joinBody = (text: string, holds: string | null) => (holds === null ? text : `${text}\n\n${holdsLine(holds)}`)
 
 type Facts = { id: string; title: string; holds: string | null; raisedAt: number }
-type OpenGroups<T> = { live: T[]; work: T[]; nothing: T[] }
+type OpenGroups<T> = { live: T[]; work: T[]; nothing: T[]; all: T[] }
 
 const holdsNothing = ({ holds }: Facts) => holds !== null && /^nothing\W*$/i.test(holds)
 
@@ -112,20 +115,20 @@ export function groupOpen<T>(cards: T[], factsOf: (card: T) => Facts): OpenGroup
     .sort(({ facts: left }, { facts: right }) => left.raisedAt - right.raisedAt || Number(left.id.slice(1)) - Number(right.id.slice(1)))
   const pick = (isPicked: (facts: Facts) => boolean) => sorted.flatMap(({ card, facts }) => (isPicked(facts) ? [card] : []))
 
-  return {
-    live: pick(({ title }) => isLive(title)),
-    work: pick(facts => !isLive(facts.title) && !holdsNothing(facts)),
-    nothing: pick(facts => !isLive(facts.title) && holdsNothing(facts)),
-  }
+  const live = pick(({ title }) => isLive(title))
+  const work = pick(facts => !isLive(facts.title) && !holdsNothing(facts))
+  const nothing = pick(facts => !isLive(facts.title) && holdsNothing(facts))
+
+  return { live, work, nothing, all: [...live, ...work, ...nothing] }
 }
 
-const REFERENCE = /\/(?:pull|issues)\/(\d+)|(?<![\w&#])#(\d+)\b|\b([A-Z][A-Z0-9]{1,9}-\d{2,})\b/g
+const REFERENCE = /\/(?:pull|issues)\/(\d+)|(?:(?<![\w&#])|(?<![\w./-])[\w.-]+\/[\w.-]+)#(\d+)\b|\b([A-Z][A-Z0-9]{1,9}-\d{2,})\b/g
 export const isPullRequest = (ref: string) => ref.startsWith('#')
 // The pull requests and the tickets that a text names, such as #12 and ENG-34.
 export const refsOf = (text: string): string[] => [
   ...new Set([...text.matchAll(REFERENCE)].map(([, linked, number, ticket]) => ticket ?? `#${linked ?? number}`)),
 ]
-const isRef = (value: unknown) => typeof value === 'string' && refsOf(value)[0] === value
+export const isRef = (value: unknown): value is string => typeof value === 'string' && refsOf(value)[0] === value
 
 // An open card of another session. `uid` and `epic` are null for one that a version before 0.3.0 raised.
 export type OpenStop = Pick<Facts, 'id' | 'title' | 'raisedAt'> & { uid: string | null; session: string; epic: string | null; refs: string[] }
@@ -152,12 +155,15 @@ const LIMITS = {
   uid: 64,
 }
 
-// Why a value is not the text of a field, or null.
-export function textError(field: keyof typeof LIMITS, value: unknown): string | null {
+// The end of a text of an earlier version can be empty, or longer than a record takes.
+export const recordHolds = (body: string) => splitBody(body).holds?.slice(0, LIMITS.holds) || null
+
+// Why a value is not the text of a field, or null. `included`: a part of the text that the writer did not give.
+export function textError(field: keyof typeof LIMITS, value: unknown, included = ''): string | null {
   if (typeof value !== 'string') return `${field} must be text.`
   if (value.trim() === '') return `${field} is empty.`
 
-  return value.length > LIMITS[field] ? `${field} has at most ${LIMITS[field]} characters.` : null
+  return value.length > LIMITS[field] ? `${field} has at most ${LIMITS[field]} characters${included && `, ${included} included`}.` : null
 }
 
 const TEXT_FIELDS = ['did', 'why', 'other', 'undo', 'ref'] as const
@@ -223,11 +229,10 @@ function parseStop(input: Record<string, unknown>, common: Common): StopEvent | 
     recommendation === null ? null : textError('recommendation', recommendation),
     ruling === null ? null : textError('ruling', ruling),
     holds === null ? null : textError('holds', holds),
-    Array.isArray(refs) && refs.every(isRef) ? null : 'refs must be a list of pull requests and tickets.',
   ].find(found => found !== null)
   if (error) return { error }
 
-  return { type: 'stop', ...common, uid, event, decision, raisedAt, stop, because, page, title, recommendation, ruling, holds, refs } as StopEvent
+  return { type: 'stop', ...common, uid, event, decision, raisedAt, stop, because, page, title, recommendation, ruling, holds, refs: Array.isArray(refs) ? refs.filter(isRef) : [] } as StopEvent
 }
 
 function parseRuling({ line, ruling }: Record<string, unknown>, common: Common): LineRuling | { error: string } {

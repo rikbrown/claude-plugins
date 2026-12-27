@@ -2,6 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { EMPTY_LEDGER, apply, groupDecisions, listText } from '../hooks/ledger'
 import type { Item } from '../hooks/ledger'
+import { parseRecord } from '../log/contract.ts'
 import type { Decision, Ledger } from '../types'
 import { EPIC, KEY, TOOL, host, start } from './host'
 
@@ -27,6 +28,7 @@ test('the fields and the text forms give the same card', async () => {
     live,
     { ...unheld, title: 'LIVE: Checks are off', body: 'Why it matters.\n\nHolds: #12 and the fix on it\n' },
     { ...unheld, title: 'LIVE:Checks are off', body: 'Why it matters.\n**Holds:** #12 and the fix on it' },
+    { ...unheld, title: 'LIVE: Checks are off', body: 'Why it matters.\n**Holds: #12 and the fix on it**' },
     { ...live, title: 'LIVE: Checks are off', body: 'Why it matters.\nHolds: #12 and the fix on it' },
   ]
   for (const form of forms) expect(raised(form)).toEqual(LIVE_TEXT)
@@ -118,4 +120,26 @@ test('a card from before the clauses takes an update of its marks', async ($, on
   expect((await $.tool.call({ tool: TOOL, action: 'update', epic: EPIC, items: [update] })).result).toBe('Updated D1.')
   expect((await $.tool.call({ tool: TOOL, action: 'update', items: [{ id: 'D1', holds: '#12' }] })).result).toBe('Updated D1.')
   expect((await $.tool.call({ tool: TOOL, action: 'list' })).result).toEqual(expect.stringContaining('Text.\n\nHolds: #12'))
+})
+
+test('a card that becomes live by an update is rung for once', async ($, on) => {
+  host(on)
+  await start($)
+  await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [card] })
+  const update = async (item: object) => (await $.tool.call({ tool: TOOL, action: 'update', items: [{ id: 'D1', ...item }] })).result
+  expect(await update({ live: true })).toEqual(expect.stringMatching(/^Updated D1\.\n\nD1 is live in production\. Ring for it now, .* with reason c and this text: "LIVE: Send it"\./))
+  expect(await update({ live: true, body: 'More.' })).toBe('Updated D1.')
+  expect((await $.tool.call({ tool: TOOL, action: 'rule', items: [{ id: 'D1', ruling: 'Yes' }] })).result).not.toEqual(expect.stringContaining('Ring'))
+})
+
+test('the end of an old card cannot keep its ruling out of the log', async ($, on) => {
+  const old = (id: string, end: string) => ({
+    id, title: 'Old', body: 'Text.\nHolds:' + end, options: [], recommendation: null, status: 'open', ruling: null, mentions: [], raisedAt: 1, changedAt: 1,
+    stop: 'c', because: 'It sends.', page: null, epic: EPIC, uid: id,
+  })
+  const { commands } = host(on, { stored: { [KEY]: { next: 3, epic: EPIC, pending: [], decisions: [old('D1', ' ' + 'x'.repeat(600)), old('D2', ''), old('D3', '')] } } })
+  await start($)
+  await $.tool.call({ tool: TOOL, action: 'rule', items: [{ id: 'D1', ruling: 'Yes' }, { id: 'D2', ruling: 'Yes' }] })
+  const records = commands.flatMap(({ entries }) => entries.map(({ record }) => parseRecord(record)))
+  expect(records).toEqual([expect.objectContaining({ event: 'ruled', holds: 'x'.repeat(500) }), expect.objectContaining({ event: 'ruled', holds: null })])
 })

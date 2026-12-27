@@ -108,7 +108,7 @@ export const INPUT_SCHEMA = {
           because: { type: 'string', description: 'One sentence: why the clause applies. Required for raise.' },
           holds: {
             type: 'string',
-            description: 'One line: the pull requests and the work that wait on the ruling, or "nothing". Required for raise.',
+            description: 'One line: the pull requests and the work that wait on the ruling, or the one word "nothing". Required for raise.',
           },
           live: { type: 'boolean', description: 'true for a fault that is live in production for users outside the staff.' },
           page: { type: 'string', description: 'The URL of a page with pictures. Required for a direction check.' },

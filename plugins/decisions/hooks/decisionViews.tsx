@@ -290,7 +290,7 @@ export function registerDecisionViews(on: On) {
 
       return holds === null || shown === decision.id ? [] : [<Text dimColor>{truncate(`${indent}holds ${holds}`, width)}</Text>]
     }
-    const { live, work, nothing } = groupDecisions(value.decisions)
+    const { live, work, nothing, all } = groupDecisions(value.decisions)
     const openGroup = (heading: RenderElement, rows: Decision[], isHoldsShown: boolean) =>
       rows.length === 0
         ? []
@@ -314,7 +314,7 @@ export function registerDecisionViews(on: On) {
 
     return (
       <Box flexDirection="column" paddingX={PANE_PAD_X}>
-        {value.decisions.length > 0 && live.length + work.length + nothing.length === 0 ? <Text dimColor>No open decisions.</Text> : null}
+        {value.decisions.length > 0 && all.length === 0 ? <Text dimColor>No open decisions.</Text> : null}
         {openGroup(<Text bold color={LIVE_COLOR}>Live in production · {live.length}</Text>, live, true)}
         {openGroup(<Text dimColor>Work waits · {work.length}</Text>, work, true)}
         {openGroup(<Text dimColor>Nothing waits · {nothing.length}</Text>, nothing, false)}

@@ -150,7 +150,7 @@ export function pageHtml(name: string, epic: Epic, at: number, pictures: Readonl
   const news = newsOf(epic)
   const context: Context = { numberOf: new Map([...epic.numbers].map(([number, id]) => [id, number])), rulingOf, news, pictures }
   const row = (line: StoredLine) => lineHtml(line, context)
-  const { live, work, nothing } = openStops(epic.stops)
+  const { live, work, nothing, all } = openStops(epic.stops)
   const example = inOrder(groups)[0]
   const raises = raisesByClause(epic.stops)
   const counts = [
@@ -158,7 +158,7 @@ export function pageHtml(name: string, epic: Epic, at: number, pictures: Readonl
     dateTime(at),
     plural(fresh.length, 'new line'),
     ...(groups.red.length > 0 ? [`${groups.red.length} red`] : []),
-    plural(live.length + work.length + nothing.length, 'open stop'),
+    plural(all.length, 'open stop'),
     ...(live.length > 0 ? [`${live.length} live`] : []),
   ]
   const body = [
