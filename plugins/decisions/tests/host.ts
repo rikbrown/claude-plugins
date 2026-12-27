@@ -6,6 +6,7 @@ import type { Entry, Outcome } from '../log/contract.ts'
 
 export const TOOL = 'mcp__decisions__decisions'
 export const ROOT = '/tmp/worktree'
+export const KEY = `ledger:${ROOT}`
 export const EPIC = 'shop/previews'
 
 type Ran = { exitCode: number; stdout: string; stderr: string }
@@ -54,17 +55,17 @@ function memoryStore(on: On, stored: Record<string, unknown>) {
   }
 }
 
-type Options = { answer?: (command: Command) => Answer | Promise<Answer>; stored?: Record<string, unknown> }
+type Options = { answer?: (command: Command) => Answer | Promise<Answer>; stored?: Record<string, unknown>; root?: () => string }
 
 // The engine beneath the plugin. `opened`: each pane that opened. `commands`: each run of `decisions-log`, oldest
 // first. Its answer is the one that `answer` gives, or success.
-export function host(on: On, { answer, stored = {} }: Options = {}) {
+export function host(on: On, { answer, stored = {}, root = () => ROOT }: Options = {}) {
   const commands: Command[] = []
   const opened: string[] = []
   const store = memoryStore(on, stored)
   const clock = mock.clock(on, { now: 1_000 })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
-  on('session.root', () => ({ value: ROOT }))
+  on('session.root', () => ({ value: root() }))
   on('tool.register', (_$, e) => ({ value: { tool: `mcp__decisions__${e.name}` } }))
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('ui.open', (_$, e) => {

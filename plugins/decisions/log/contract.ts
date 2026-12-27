@@ -81,6 +81,55 @@ export function normaliseLineId(raw: string): string | null {
   return match ? `L${Number(match[1])}` : null
 }
 
+// The text form of two facts of a card: a version that does not know the fields shows them too, because they are its text.
+const LIVE = 'LIVE:'
+const HOLDS = /^[*_]*Holds:[*_]*(.*)$/
+
+export const isLive = (title: string) => title.startsWith(LIVE)
+export const splitTitle = (title: string) =>
+  isLive(title) ? { text: title.slice(LIVE.length).trim(), isLive: true } : { text: title, isLive: false }
+export const joinTitle = (text: string, isMarked: boolean) => (isMarked ? `${LIVE} ${text}` : text)
+
+export function splitBody(body: string): { text: string; holds: string | null } {
+  const trimmed = body.trimEnd()
+  const start = trimmed.lastIndexOf('\n') + 1
+  const [, holds] = HOLDS.exec(trimmed.slice(start)) ?? []
+
+  return holds === undefined ? { text: body, holds: null } : { text: trimmed.slice(0, start).trimEnd(), holds: holds.trim() }
+}
+export const holdsLine = (holds: string) => `Holds: ${holds}`
+export const joinBody = (text: string, holds: string | null) => (holds === null ? text : `${text}\n\n${holdsLine(holds)}`)
+
+type Facts = { id: string; title: string; holds: string | null; raisedAt: number }
+type OpenGroups<T> = { live: T[]; work: T[]; nothing: T[] }
+
+const holdsNothing = ({ holds }: Facts) => holds !== null && /^nothing\W*$/i.test(holds)
+
+// The one order of open cards, each group oldest first. A card that does not say what it holds can hold work.
+export function groupOpen<T>(cards: T[], factsOf: (card: T) => Facts): OpenGroups<T> {
+  const sorted = cards
+    .map(card => ({ card, facts: factsOf(card) }))
+    .sort(({ facts: left }, { facts: right }) => left.raisedAt - right.raisedAt || Number(left.id.slice(1)) - Number(right.id.slice(1)))
+  const pick = (isPicked: (facts: Facts) => boolean) => sorted.flatMap(({ card, facts }) => (isPicked(facts) ? [card] : []))
+
+  return {
+    live: pick(({ title }) => isLive(title)),
+    work: pick(facts => !isLive(facts.title) && !holdsNothing(facts)),
+    nothing: pick(facts => !isLive(facts.title) && holdsNothing(facts)),
+  }
+}
+
+const REFERENCE = /\/(?:pull|issues)\/(\d+)|(?<![\w&#])#(\d+)\b|\b([A-Z][A-Z0-9]{1,9}-\d{2,})\b/g
+export const isPullRequest = (ref: string) => ref.startsWith('#')
+// The pull requests and the tickets that a text names, such as #12 and ENG-34.
+export const refsOf = (text: string): string[] => [
+  ...new Set([...text.matchAll(REFERENCE)].map(([, linked, number, ticket]) => ticket ?? `#${linked ?? number}`)),
+]
+const isRef = (value: unknown) => typeof value === 'string' && refsOf(value)[0] === value
+
+// An open card of another session. `uid` and `epic` are null for one that a version before 0.3.0 raised.
+export type OpenStop = Pick<Facts, 'id' | 'title' | 'raisedAt'> & { uid: string | null; session: string; epic: string | null; refs: string[] }
+
 export const isUrl = (text: string) => /^https?:\/\/\S+$/.test(text)
 export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
 
@@ -97,6 +146,7 @@ const LIMITS = {
   ruling: 4000,
   title: 200,
   body: 20_000,
+  holds: 500,
   page: 2000,
   session: 255,
   uid: 64,
@@ -159,6 +209,8 @@ export const isTime = (value: unknown): value is number => Number.isSafeInteger(
 
 function parseStop(input: Record<string, unknown>, common: Common): StopEvent | { error: string } {
   const { uid, event, decision, raisedAt, stop, because, page, title, recommendation, ruling } = input
+  // Version 0.3.0 writes neither.
+  const { holds = null, refs = [] } = input
   if (!EVENTS.includes(event)) return { error: 'event is not one of a stop.' }
   if (typeof decision !== 'string' || !/^D\d{1,9}$/.test(decision)) return { error: 'decision must be an ID, such as D3.' }
   if (!isTime(raisedAt)) return { error: 'raisedAt must be a time.' }
@@ -170,10 +222,12 @@ function parseStop(input: Record<string, unknown>, common: Common): StopEvent | 
     textError('title', title),
     recommendation === null ? null : textError('recommendation', recommendation),
     ruling === null ? null : textError('ruling', ruling),
+    holds === null ? null : textError('holds', holds),
+    Array.isArray(refs) && refs.every(isRef) ? null : 'refs must be a list of pull requests and tickets.',
   ].find(found => found !== null)
   if (error) return { error }
 
-  return { type: 'stop', ...common, uid, event, decision, raisedAt, stop, because, page, title, recommendation, ruling } as StopEvent
+  return { type: 'stop', ...common, uid, event, decision, raisedAt, stop, because, page, title, recommendation, ruling, holds, refs } as StopEvent
 }
 
 function parseRuling({ line, ruling }: Record<string, unknown>, common: Common): LineRuling | { error: string } {

@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 import type { RenderPropsOf } from 'claude-code'
 
 import { EPIC, TOOL, host, start } from './host'
@@ -13,6 +14,7 @@ const decision = (title: string) => ({
     { key: 'b', label: 'No' },
   ],
   recommendation: 'a',
+  holds: 'nothing',
   stop: 'c',
   because: `${title} sends a message to a vendor.`,
 })
@@ -134,4 +136,67 @@ test('an open decision draws each option in full, as a button that fills the pro
     await pane.press({ key: 'option-D1-a' })
   }
   expect(filled).toEqual(['D1a ', 'D1a '])
+})
+
+const paneOf = ($: Engine, surface: (typeof SURFACES)[number], bodyColumns = 60) =>
+  $.ui.mount({
+    plugin: 'decisions',
+    surface,
+    component: 'Pane',
+    requestId: 'decisions',
+    props: { title: 'Decisions', isFocused: false, bodyColumns, placement: 'dock' } as unknown as RenderPropsOf['Pane'],
+  })
+
+test('a live card is first and marked in the pane and the band, and each card shows what it holds once', async ($, on) => {
+  host(on)
+  on('ui.scroll', () => ({ value: {} }) as never)
+  on('ui.toast', () => ({ value: undefined }))
+  await start($)
+  const items = [decision('One'), { ...decision('Two'), holds: '#12' }, { ...decision('Three'), live: true, holds: '#13 and its stack' }]
+  await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items })
+
+  for (const surface of SURFACES) {
+    const pane = await paneOf($, surface)
+    for (const text of ['Live in production · 1', 'Work waits · 1', 'Nothing waits · 1', 'LIVE', /holds #12/, /holds #13 and its stack/]) {
+      expect(await pane.find({ text })).toBeTruthy()
+    }
+    expect(await pane.find({ text: /holds nothing/ })).toBeUndefined()
+    await pane.press({ key: 'row-D3' })
+    expect(await pane.find({ text: /holds #13/ })).toBeUndefined()
+    expect(await pane.find({ text: /Holds: #13 and its stack/ })).toBeTruthy()
+    await pane.press({ key: 'row-D3' })
+
+    const band = await $.ui.mount({
+      plugin: 'decisions',
+      surface,
+      component: 'AbovePrompt',
+      props: { hasSurvey: false } as unknown as RenderPropsOf['AbovePrompt'],
+    })
+    expect(await band.find({ text: /LIVE D3/ })).toBeTruthy()
+    expect(await band.find({ text: /LIVE D2/ })).toBeUndefined()
+  }
+})
+
+test('the transcript card shows the stored text of the fields', async ($, on) => {
+  host(on)
+  await start($)
+  const raised = { ...decision('One'), live: true, holds: '#12' }
+  await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [raised] })
+  const row = (surface: (typeof SURFACES)[number], action: string, items: object[]) =>
+    $.ui.mount({
+      plugin: 'decisions',
+      surface,
+      component: 'ToolUse',
+      requestId: `row-${action}`,
+      props: { tool_use_id: `row-${action}`, tool: TOOL, input: { action, epic: EPIC, items }, isRunning: false, isErrored: false, isInterrupted: false } as unknown as RenderPropsOf['ToolUse'],
+    })
+  for (const surface of SURFACES) {
+    const card = await row(surface, 'raise', [raised])
+    expect(await card.find({ text: /LIVE: One/ })).toBeTruthy()
+    expect(await card.find({ text: /Holds: #12/ })).toBeTruthy()
+    const update = await row(surface, 'update', [{ id: 'D1', title: 'Other', holds: '#13' }])
+    expect(await update.find({ text: /LIVE: Other/ })).toBeTruthy()
+    expect(await update.find({ text: /Holds: #13/ })).toBeTruthy()
+    expect(await update.find({ text: /matters/ })).toBeUndefined()
+  }
 })

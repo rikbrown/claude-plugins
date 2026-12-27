@@ -1,19 +1,21 @@
 import { atom, read, update } from 'claude-code'
 import type { On, RenderElement } from 'claude-code'
 
-import { isStop, normaliseLineId } from '../log/contract.ts'
+import { holdsLine, isLive, isStop, normaliseLineId, splitBody, splitTitle } from '../log/contract.ts'
 import type { Decision, DecisionOption, Reply } from '../types'
-import { MARKS, PANE, REPLY_COLOR } from './constants'
+import { cardText } from './cardText'
+import { LIVE_COLOR, MARKS, PANE, REPLY_COLOR } from './constants'
 import { TOOL } from './decisionHooks'
-import { EMPTY_LEDGER, clauseText, normaliseId, optionName, parseRequest, recommendationText } from './ledger'
+import { EMPTY_LEDGER, clauseText, groupDecisions, normaliseId, openInOrder, optionName, parseRequest, recommendationText } from './ledger'
 import { jump, jumpToReply, show, showReplies, toast } from './navigation'
 import { EMPTY_REPLIES, replyTitle } from './replies'
 import { truncate } from './text'
 
 const PANE_PAD_X = 1
 // The fields of a call that the tool took: it denies any other type, and a denied call has no card.
-type CardItem = { [field in 'id' | 'title' | 'body' | 'recommendation' | 'ruling' | 'stop' | 'because' | 'page']?: string } & {
+type CardItem = { [field in 'id' | 'title' | 'body' | 'recommendation' | 'ruling' | 'stop' | 'because' | 'page' | 'holds']?: string } & {
   options?: DecisionOption[]
+  live?: boolean
 }
 const TITLE_COLOR = '#ffffff'
 
@@ -61,14 +63,18 @@ export function registerDecisionViews(on: On) {
       }
       const decision = { id, options: item.options ?? [], recommendation: item.recommendation ?? null } as Decision
       const { stop, because, page = null } = item
+      const stored = request.action === 'update' ? value.decisions.find(candidate => candidate.id === id) : undefined
+      const { title, body: text } = cardText(item, stored ?? null)
+      // An update that changes only what the card holds shows that line, not the body again.
+      const body = item.body === undefined && item.holds !== undefined ? holdsLine(item.holds) : text
       const clause = because && isStop(stop) ? clauseText({ stop, because, page }) : null
 
       return (
         <Box flexDirection="column" marginBottom={1}>
-          <Text bold>
+          <Text bold color={title && isLive(title) ? LIVE_COLOR : undefined}>
             {request.action === 'raise' ? MARKS.open : '◇'} {id}
             {request.action === 'update' ? ' updated' : ''}
-            {item.title ? `  ${item.title}` : ''}
+            {title ? `  ${title}` : ''}
           </Text>
           {clause ? (
             <Text color="yellow">
@@ -76,9 +82,9 @@ export function registerDecisionViews(on: On) {
               {clause}
             </Text>
           ) : null}
-          {item.body ? (
+          {body ? (
             <Box paddingLeft={2}>
-              <Markdown text={item.body} />
+              <Markdown text={body} />
             </Box>
           ) : null}
           {(item.options ?? []).map(option => (
@@ -102,7 +108,7 @@ export function registerDecisionViews(on: On) {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const [value, answers] = await Promise.all([read($, ledger), read($, replies)])
-    const open = value.decisions.filter(decision => decision.status === 'open')
+    const open = openInOrder(value)
     const unread = answers.items.filter(reply => !reply.isRead)
     if (e.props.hasSurvey || (open.length === 0 && unread.length === 0)) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
@@ -110,9 +116,17 @@ export function registerDecisionViews(on: On) {
     return (
       <Box flexDirection="row" gap={1}>
         {open.length > 0 ? <Text dimColor>{MARKS.open} Open:</Text> : null}
-        {open.map(decision => (
-          <Button key={`band-${decision.id}`} label={decision.id} plain onPress={() => void show($, decision)} />
-        ))}
+        {open.map(decision =>
+          isLive(decision.title) ? (
+            <Button key={`band-${decision.id}`} plain onPress={() => void show($, decision)}>
+              <Text bold inverse color={LIVE_COLOR}>
+                LIVE {decision.id}
+              </Text>
+            </Button>
+          ) : (
+            <Button key={`band-${decision.id}`} label={decision.id} plain onPress={() => void show($, decision)} />
+          ),
+        )}
         {open.length > 0 && unread.length > 0 ? <Text dimColor>·</Text> : null}
         {unread.length > 0 ? (
           <Button key="band-unread" plain onPress={() => void showReplies($)}>
@@ -236,7 +250,9 @@ export function registerDecisionViews(on: On) {
     // A click scrolls the transcript to the decision's latest row, and shows or hides its full text here.
     const row = (decision: Decision) => {
       const prefix = `${MARKS[decision.status]} ${decision.id}  `
-      const title = truncate(decision.title, width - prefix.length)
+      const isUrgent = decision.status === 'open' && isLive(decision.title)
+      const badge = isUrgent ? 'LIVE' : ''
+      const title = truncate(isUrgent ? ` ${splitTitle(decision.title).text}` : decision.title, width - prefix.length - badge.length)
 
       return (
         <Button
@@ -248,8 +264,13 @@ export function registerDecisionViews(on: On) {
           }}
         >
           <Text dimColor>{prefix}</Text>
+          {isUrgent ? (
+            <Text bold inverse color={LIVE_COLOR}>
+              {badge}
+            </Text>
+          ) : null}
           {decision.status === 'open' ? (
-            <Text bold color={TITLE_COLOR}>
+            <Text bold color={isUrgent ? LIVE_COLOR : TITLE_COLOR}>
               {title}
             </Text>
           ) : (
@@ -259,14 +280,24 @@ export function registerDecisionViews(on: On) {
       )
     }
 
-    const rowsOf = (status: Decision['status']) => value.decisions.filter(decision => decision.status === status)
     const rowsWithDetail = (rows: Decision[]) =>
       rows.flatMap(decision => [row(decision), ...(shown === decision.id ? [detail(decision)] : [])])
 
-    const open = rowsOf('open')
+    // The full text of a card ends with what it holds, so only a closed row has this line.
+    const holdsRow = (decision: Decision) => {
+      const { holds } = splitBody(decision.body)
+      const indent = ' '.repeat(`${MARKS.open} ${decision.id}  `.length)
+
+      return holds === null || shown === decision.id ? [] : [<Text dimColor>{truncate(`${indent}holds ${holds}`, width)}</Text>]
+    }
+    const { live, work, nothing } = groupDecisions(value.decisions)
+    const openGroup = (heading: RenderElement, rows: Decision[], isHoldsShown: boolean) =>
+      rows.length === 0
+        ? []
+        : [heading, ...rows.flatMap(decision => [...rowsWithDetail([decision]), ...(isHoldsShown ? holdsRow(decision) : [])])]
     // The ruled and withdrawn sections are hidden until a click on either heading shows both.
     const closed = (status: Exclude<Decision['status'], 'open'>, heading: string) => {
-      const rows = rowsOf(status)
+      const rows = value.decisions.filter(decision => decision.status === status)
       if (rows.length === 0) return []
 
       return [
@@ -283,14 +314,10 @@ export function registerDecisionViews(on: On) {
 
     return (
       <Box flexDirection="column" paddingX={PANE_PAD_X}>
-        {value.decisions.length === 0 ? null : open.length === 0 ? (
-          <Text dimColor>No open decisions.</Text>
-        ) : (
-          [
-            <Text dimColor>Open · {open.length}</Text>,
-            ...rowsWithDetail(open),
-          ]
-        )}
+        {value.decisions.length > 0 && live.length + work.length + nothing.length === 0 ? <Text dimColor>No open decisions.</Text> : null}
+        {openGroup(<Text bold color={LIVE_COLOR}>Live in production · {live.length}</Text>, live, true)}
+        {openGroup(<Text dimColor>Work waits · {work.length}</Text>, work, true)}
+        {openGroup(<Text dimColor>Nothing waits · {nothing.length}</Text>, nothing, false)}
         {closed('ruled', 'Ruled')}
         {closed('withdrawn', 'Withdrawn')}
         {replySection}

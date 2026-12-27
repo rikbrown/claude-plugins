@@ -21,6 +21,7 @@ import {
 import type { ChangeRequest, ListQuery, LogEntry, LogRequest } from './ledger'
 import { change, load, storeKey } from './ledgerStore'
 import { openPane } from './navigation'
+import { raisedTexts } from './sameWork'
 
 type Answer = { result: string } | { deny: string }
 
@@ -127,7 +128,9 @@ export async function answerChange($: EngineInterface, request: ChangeRequest, c
 
     return { deny: join([...done, `Not in the log: ${refusals}`, advice, place, moved]) }
   }
-  if (action === 'raise') await openPane($, false)
+  const result = join([...done, place, moved])
+  if (action !== 'raise') return { result }
+  await openPane($, false)
 
-  return { result: join([...done, place, moved]) }
+  return { result: [result, ...(await raisedTexts($, touched, written))].join('\n\n') }
 }

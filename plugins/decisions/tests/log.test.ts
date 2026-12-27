@@ -4,7 +4,7 @@ import type { On, RenderPropsOf } from 'claude-code'
 import { EPIC_HELP } from '../log/contract.ts'
 import type { Entry } from '../log/contract.ts'
 import type { Command } from './host'
-import { EPIC, ROOT, TOOL, host, missingShare, start } from './host'
+import { EPIC, KEY, TOOL, host, missingShare, start } from './host'
 
 const noPanes = (on: On) => on('ui.panes', () => ({ value: [] }))
 
@@ -16,6 +16,7 @@ const stop = {
     { key: 'b', label: 'Wait' },
   ],
   recommendation: 'a',
+  holds: 'nothing',
   stop: 'c',
   because: 'It sends a message to a vendor.',
 }
@@ -49,7 +50,6 @@ const oldDecision = {
   raisedAt: 1,
   changedAt: 1,
 }
-const KEY = `ledger:${ROOT}`
 
 const refuse = (refusal: string) => refuseSome(() => true, refusal)
 // Refuses the entries that `isBad` picks, and takes the others.
@@ -170,6 +170,8 @@ test('a stop goes to the log when it is raised, updated, ruled and changed after
       title: 'Send it today',
       recommendation: 'D1a (Send it)',
       ruling: 'D1a',
+      holds: 'nothing',
+      refs: [],
     },
   })
 })

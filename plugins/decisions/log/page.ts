@@ -1,6 +1,6 @@
 import type { Alarm } from '../types/index.d.ts'
-import { KINDS, LIKELY_KINDS, isUrl, plural, stopWords } from './contract.ts'
-import { currentStops, isOpen, raisesByClause } from './store.ts'
+import { KINDS, LIKELY_KINDS, holdsLine, isUrl, plural, splitTitle, stopWords } from './contract.ts'
+import { openStops, raisesByClause } from './store.ts'
 import type { Run } from './digests.ts'
 import type { Epic, StoredLine, StoredRuling, StoredStop } from './store.ts'
 
@@ -126,14 +126,19 @@ function lineHtml(line: StoredLine, { numberOf, rulingOf, news, pictures }: Cont
   ].join('')
 }
 
-const stopHtml = (stop: StoredStop) =>
-  [
-    `<article><span>${escape(stop.decision)}</span><div><strong>${escape(stop.title)}</strong>`,
+function stopHtml(stop: StoredStop): string {
+  const { text, isLive } = splitTitle(stop.title)
+
+  return [
+    `<article${isLive ? ' class="red"' : ''}><span>${escape(stop.decision)}</span>`,
+    `<div>${isLive ? '<b>LIVE:</b> ' : ''}<strong>${escape(text)}</strong>`,
     `<small class="undo">${stopWords(stop.stop)}: ${escape(stop.because)}</small>`,
+    stop.holds === null ? '' : `<small>${escape(holdsLine(stop.holds))}</small>`,
     stop.recommendation ? `<small>Recommended: ${escape(stop.recommendation)}</small>` : '',
     stop.page ? `<small>${reference(stop.page)}</small>` : '',
     `<small>Open since ${dateTime(stop.raisedAt)} · ${escape(stop.session)}</small></div></article>`,
   ].join('')
+}
 
 const section = (heading: string, rows: string[]) =>
   rows.length === 0 ? '' : `<h2>${heading} (${rows.length})</h2>${rows.join('')}`
@@ -145,7 +150,7 @@ export function pageHtml(name: string, epic: Epic, at: number, pictures: Readonl
   const news = newsOf(epic)
   const context: Context = { numberOf: new Map([...epic.numbers].map(([number, id]) => [id, number])), rulingOf, news, pictures }
   const row = (line: StoredLine) => lineHtml(line, context)
-  const open = currentStops(epic.stops).filter(isOpen)
+  const { live, work, nothing } = openStops(epic.stops)
   const example = inOrder(groups)[0]
   const raises = raisesByClause(epic.stops)
   const counts = [
@@ -153,13 +158,15 @@ export function pageHtml(name: string, epic: Epic, at: number, pictures: Readonl
     dateTime(at),
     plural(fresh.length, 'new line'),
     ...(groups.red.length > 0 ? [`${groups.red.length} red`] : []),
-    plural(open.length, 'open stop'),
+    plural(live.length + work.length + nothing.length, 'open stop'),
+    ...(live.length > 0 ? [`${live.length} live`] : []),
   ]
   const body = [
+    section('Live in production', live.map(stopHtml)),
     section('Red', groups.red.map(row)),
     section('Most likely to change', groups.likely.map(row)),
     section('Routine', groups.routine.map(row)),
-    section('Open stops', open.map(stopHtml)),
+    section('Open stops', [...work, ...nothing].map(stopHtml)),
   ].join('')
 
   const shown = earlier.filter(({ lines }) => lines.length > 0).toReversed()

@@ -3,12 +3,12 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { DIRECTION, EPIC_HELP, isEpic, parseRecord, stopWords } from './contract.ts'
+import { DIRECTION, EPIC_HELP, groupOpen, isEpic, parseRecord, refsOf, stopWords } from './contract.ts'
 import type { LineRuling, LogLine, LogRecord, StopEvent } from '../types/index.d.ts'
-import type { Entry, Outcome } from './contract.ts'
+import type { Entry, OpenStop, Outcome } from './contract.ts'
 import { readNumbers, readRuns } from './digests.ts'
 import type { Run } from './digests.ts'
-import { acted, ageOf, createOnce, exists, list, listNumbers, placeOnce, readAll, readBytes, readJson, requireShare, writeOnce } from './files.ts'
+import { ACTED, acted, ageOf, createOnce, exists, list, listDirectories, listNumbers, placeOnce, readAll, readBytes, readJson, requireShare, writeOnce } from './files.ts'
 import { HOLD_MS } from './limits.ts'
 
 const PICTURE_MAX_BYTES = 10 * 1024 * 1024
@@ -36,6 +36,9 @@ export const shotPath = (root: string, epic: string, shot: string) => join(acted
 
 const hash = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16)
 
+const EVENT_CODES: Record<StopEvent['event'], string> = { raised: '0', updated: '1', ruled: '2', withdrawn: '3' }
+const CARD_LENGTH = 8
+
 // A second try of the same record gives the same file: a line leaves its time out, because a shell makes a new one.
 function recordId(record: LogRecord): string {
   switch (record.type) {
@@ -45,7 +48,12 @@ function recordId(record: LogRecord): string {
       return hash(Object.entries(content).sort(([left], [right]) => (left < right ? -1 : 1)))
     }
     case 'stop':
-      return hash([record.uid, record.event, record.at])
+      // The card, its event, then the rest: a listing shows which cards are closed. See `openNames`.
+      return (
+        hash(record.uid).slice(0, CARD_LENGTH) +
+        EVENT_CODES[record.event] +
+        hash([record.uid, record.event, record.at]).slice(CARD_LENGTH + 1)
+      )
     case 'ruling':
       return hash([record.session, record.line, record.ruling, record.at])
   }
@@ -70,7 +78,7 @@ type Holder = { uid: string; decision: string; session: string }
 
 // Whether the direction check `uid` was withdrawn before a ruling.
 async function isReleased(directory: string, uid: string): Promise<boolean> {
-  const { records } = await readRecords(directory)
+  const { records } = await readRecords(directory, stopNames)
   const events = records.flatMap(record => (record.type === 'stop' && record.uid === uid ? [record.event] : []))
 
   return events.includes('withdrawn') && !events.includes('ruled')
@@ -177,8 +185,23 @@ function parseStored(name: string, stored: unknown): StoredLine | StoredStop | S
   return { ...line, id: fileId!, ...(shot === undefined ? {} : { shot }) }
 }
 
-async function readRecords(directory: string) {
-  const names = (await list(directory)).filter(name => /^(line|stop|ruling)-.*\.json$/.test(name))
+const stopNames = (names: string[]) => names.filter(name => name.startsWith('stop-'))
+
+// The stops without the cards that have an opening and a closing event. A name that version 0.3.0 wrote is random: it
+// shares its first characters with no other, and stays.
+function openNames(names: string[]): string[] {
+  const start = 'stop-'.length
+  const cardOf = (name: string) => name.slice(start, start + CARD_LENGTH)
+  const isClosing = (name: string) => Number(name[start + CARD_LENGTH]) >= Number(EVENT_CODES.ruled)
+  const stops = stopNames(names)
+  const opened = new Set(stops.filter(name => !isClosing(name)).map(cardOf))
+  const closed = new Set(stops.filter(isClosing).map(cardOf))
+
+  return stops.filter(name => !(opened.has(cardOf(name)) && closed.has(cardOf(name))))
+}
+
+async function readRecords(directory: string, pick = (names: string[]) => names) {
+  const names = pick((await list(directory)).filter(name => /^(line|stop|ruling)-.*\.json$/.test(name)))
   const found = await readAll(names, async name => ({
     name,
     record: RECORD.test(name) ? parseStored(name, await readJson(join(directory, name))) : null,
@@ -220,6 +243,40 @@ export function currentStops(stops: StoredStop[]): StoredStop[] {
 }
 
 export const isOpen = (stop: StopEvent) => stop.event === 'raised' || stop.event === 'updated'
+
+export const openStops = (stops: StoredStop[]) =>
+  groupOpen(currentStops(stops).filter(isOpen), ({ decision, title, holds, raisedAt }) => ({ id: decision, title, holds, raisedAt }))
+
+const EPIC_SEGMENTS_MAX = 4
+
+async function findEpics(root: string): Promise<string[]> {
+  const epics: string[] = []
+  let level = ['']
+  for (let depth = 0; depth <= EPIC_SEGMENTS_MAX; depth += 1) {
+    const found = await readAll(level, async path => ({ path, names: await listDirectories(join(root, path)) }))
+    epics.push(...found.filter(({ path, names }) => isEpic(path) && names.includes(ACTED)).map(({ path }) => path))
+    level = found.flatMap(({ path, names }) =>
+      names.filter(name => name !== ACTED && !name.startsWith('.')).map(name => (path === '' ? name : `${path}/${name}`)),
+    )
+  }
+
+  return epics
+}
+
+// The open stops of every epic that name one of `refs`.
+export async function findStops(root: string, refs: string[]): Promise<OpenStop[]> {
+  await requireShare(root)
+  const found = await readAll(await findEpics(root), async epic => {
+    const { records } = await readRecords(acted(root, epic), openNames)
+    const stops = currentStops(records.filter(record => record.type === 'stop')).filter(isOpen)
+
+    return stops.map(({ uid, decision, session, title, raisedAt, refs: named }) => ({
+      uid, id: decision, session, epic, title, raisedAt, refs: [...new Set([...named, ...refsOf(title)])],
+    }))
+  })
+
+  return found.flat().filter(stop => stop.refs.some(ref => refs.includes(ref)))
+}
 
 export const stateHash = (epic: Epic) =>
   hash([

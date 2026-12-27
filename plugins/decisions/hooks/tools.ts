@@ -36,8 +36,9 @@ the prototype as the UI reference, less text, fewer alarms.
 its own. It makes no card and no ring: the person reads it in the next digest. If a person sees the change on a \
 screen, set visible and give a screenshot. Give epic only if your brief names it, or if the tool asks for it: the tool \
 keeps the epic of the worktree. Do not guess it.
-- raise: one item for each stop, with title, body, options, recommendation, stop (the clause) and because. The tool \
-gives the IDs (D1, D2, ...) and returns them. Use only these IDs. Name an option by ID and key, such as D3a. Only the \
+- raise: one item for each stop, with title, body, options, recommendation, stop (the clause), because and holds. The \
+tool gives the IDs (D1, D2, ...) and returns them. Use only these IDs. The result can name an open stop of another \
+session about the same work: one question gets one card. Name an option by ID and key, such as D3a. Only the \
 session that the person talks to raises. A subagent or an orchestration worker sends a stop to its coordinator, with \
 the clause and its recommendation. Continue the work that a stop does not block.
 - raise with stop "${DIRECTION}": the one direction check of an epic, before most of its work is built. Give page: the \
@@ -105,6 +106,11 @@ export const INPUT_SCHEMA = {
           ruling: { type: 'string', description: "rule: the person's ruling. withdraw: the reason." },
           stop: { type: 'string', enum: [...STOP_KEYS], description: 'The stop clause. Required for raise.' },
           because: { type: 'string', description: 'One sentence: why the clause applies. Required for raise.' },
+          holds: {
+            type: 'string',
+            description: 'One line: the pull requests and the work that wait on the ruling, or "nothing". Required for raise.',
+          },
+          live: { type: 'boolean', description: 'true for a fault that is live in production for users outside the staff.' },
           page: { type: 'string', description: 'The URL of a page with pictures. Required for a direction check.' },
           did: { type: 'string', description: 'log: what you did, in one sentence.' },
           why: { type: 'string', description: 'log: the reason, in one clause.' },

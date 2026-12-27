@@ -25,6 +25,7 @@ const raise = (titles: string[]) => ({
       { key: 'b', label: 'No' },
     ],
     recommendation: 'a',
+    holds: 'nothing',
     stop: 'd' as const,
     because: `${title} costs more than the run has.`,
   })),
@@ -107,7 +108,7 @@ test('prune drops old closed decisions and restarts the IDs when the ledger empt
 
 test('list text names the options and the recommendation of an open decision', async () => {
   const { touched } = applied(EMPTY_LEDGER, raise(['One']))
-  expect(decisionText(touched[0]!)).toBe('D1 [open] One\nStop (d) Over budget: One costs more than the run has.\nWhy One matters.\n- D1a: Yes\n- D1b: No\nRecommendation: D1a (Yes)')
+  expect(decisionText(touched[0]!)).toBe('D1 [open] One\nStop (d) Over budget: One costs more than the run has.\nWhy One matters.\n\nHolds: nothing\n- D1a: Yes\n- D1b: No\nRecommendation: D1a (Yes)')
   expect(normaliseId(' d12 ')).toBe('D12')
   expect(normaliseId('D1a')).toBe(null)
 })
@@ -133,7 +134,7 @@ test('list shows the open decisions in full and the 5 latest closed ones in one 
   expect(listText(longLedger(), query({}))).toBe(
     [
       `Epic: ${EPIC}`,
-      'D9 [open] Nine\nStop (d) Over budget: Nine costs more than the run has.\nWhy Nine matters.\n- D9a: Yes\n- D9b: No\nRecommendation: D9a (Yes)',
+      'D9 [open] Nine\nStop (d) Over budget: Nine costs more than the run has.\nWhy Nine matters.\n\nHolds: nothing\n- D9a: Yes\n- D9b: No\nRecommendation: D9a (Yes)',
       'Latest closed (5 of 8):\nD8 [ruled] Eight · Ruling: a8\nD7 [ruled] Seven · Ruling: a7\n' +
         'D6 [ruled] Six · Ruling: a6\nD5 [ruled] Five · Ruling: a5\nD4 [ruled] Four · Ruling: a4',
       '3 older closed: list with before: "D4". To read a decision in full: list with ids, such as ids: ["D4"].',
@@ -153,7 +154,7 @@ test('list with before pages through the older closed decisions', async () => {
 
 test('list with ids gives each decision in full and names the missing ones', async () => {
   expect(listText(longLedger(), query({ ids: ['D2', 'D40'] }))).toBe(
-    'D2 [ruled] Two\nStop (d) Over budget: Two costs more than the run has.\nWhy Two matters.\n- D2a: Yes\n- D2b: No\nRecommendation: D2a (Yes)\nRuling: a2\n\n' +
+    'D2 [ruled] Two\nStop (d) Over budget: Two costs more than the run has.\nWhy Two matters.\n\nHolds: nothing\n- D2a: Yes\n- D2b: No\nRecommendation: D2a (Yes)\nRuling: a2\n\n' +
       "D40 is not in this worktree's ledger. A closed decision leaves it 7 days after its last change.",
   )
   expect(listText(EMPTY_LEDGER, query({ ids: ['D1'] }))).toEqual(expect.stringMatching(/^D1 is not in/))

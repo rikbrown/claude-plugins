@@ -8,13 +8,13 @@ import { text } from 'node:stream/consumers'
 import { parseArgs } from 'node:util'
 
 import type { LogRecord } from '../types/index.d.ts'
-import { ALARMS, EPIC_HELP, KINDS, SHARE_MISSING_EXIT, isEpic, normaliseLineId, parseLine, plural } from './contract.ts'
+import { ALARMS, EPIC_HELP, KINDS, SHARE_MISSING_EXIT, isEpic, normaliseLineId, parseLine, plural, splitTitle } from './contract.ts'
 import type { Entry } from './contract.ts'
 import { endRun, giveNumbers, startRun } from './digests.ts'
 import type { RunEnd } from './digests.ts'
 import { ShareMissing, readAll } from './files.ts'
 import { dateTime, groupLines, inOrder, lastShown, newRulings, newsOf, pageHtml, splitDigests } from './page.ts'
-import { currentStops, isOpen, logRoot, readEpic, readPicture, shotPath, stateHash, writeEntries } from './store.ts'
+import { findStops, logRoot, openStops, readEpic, readPicture, shotPath, stateHash, writeEntries } from './store.ts'
 import type { Epic, StoredLine } from './store.ts'
 
 // Each picture can have 10 MB.
@@ -39,6 +39,8 @@ const USAGE = `usage:
   decisions-log show --epic E L14 [L15 ...]
   decisions-log digest --epic E --publish COMMAND
       COMMAND is a shell command that publishes the directory "$1". Its lines stay new until it exits 0.
+  decisions-log stops '#12' [ENG-34 ...]
+      The open stops of every epic that name one of these, as JSON.
   decisions-log write     entries as JSON on stdin (the decisions tool)`
 
 type End = Omit<RunEnd, 'latest'> & { epic: string; number: number }
@@ -50,7 +52,7 @@ export type Answer = { exitCode: number; text: string; built?: Page }
 
 class Refusal extends Error {}
 
-const COMMANDS = ['add', 'digest', 'show', 'rule', 'write']
+const COMMANDS = ['add', 'digest', 'show', 'rule', 'stops', 'write']
 
 // The name of the worktree that holds the cwd.
 function sessionName(): string {
@@ -136,10 +138,11 @@ async function buildPage(name: string, found: Epic): Promise<Built> {
   await writeFile(join(directory, 'index.html'), pageHtml(name, epic, Date.now(), pictures))
 
   const numberOf = new Map([...epic.numbers].map(([number, id]) => [id, number]))
-  const open = currentStops(epic.stops).filter(isOpen)
+  const { live, work, nothing } = openStops(epic.stops)
   const summary = [
     `Digest ${earlier.length + 1} of ${name}.`,
-    `New lines: ${lines.length}. Red: ${groups.red.length}. Open stops: ${open.length}.`,
+    `New lines: ${lines.length}. Red: ${groups.red.length}. Open stops: ${live.length + work.length + nothing.length}.`,
+    ...live.map(({ decision, title }) => `Live ${decision}: ${splitTitle(title).text}`),
     ...groups.red.map(line => `Red L${numberOf.get(line.id)}: ${line.did}`),
     ...epic.lines
       .filter(({ id, shot }) => shot !== undefined && news.has(id) && !pictures.has(shot))
@@ -216,6 +219,7 @@ async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'buil
 
     return JSON.stringify(await writeEntries(logRoot(), entries))
   }
+  if (command === 'stops') return JSON.stringify(await findStops(logRoot(), rest))
   const option = { type: 'string' } as const
   const { values, positionals } = parseArgs({
     args: rest,

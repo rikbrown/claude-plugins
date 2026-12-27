@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { SHARE_MISSING_EXIT, normaliseLineId, parseLine } from '../plugins/decisions/log/contract.ts';
+import { SHARE_MISSING_EXIT, groupOpen, normaliseLineId, parseLine, refsOf } from '../plugins/decisions/log/contract.ts';
 import { endRun, startRun } from '../plugins/decisions/log/digests.ts';
 import { currentStops, readEpic, stateHash, writeEntries } from '../plugins/decisions/log/store.ts';
 
@@ -672,4 +672,94 @@ test('a file with a huge number or a long hold does not stop a digest', withRoot
     writeFileSync(join(acted, name, '9007199254740993'), JSON.stringify({ at: 1, holdMs: 8e15 }));
   }
   assert.deepEqual(numbersIn((await digest()).html), ['L1']);
+}));
+
+test('the references of a text are its pull requests and its tickets, each once', () => {
+  const text = 'After #34044, https://example.com/o/r/pull/12#discussion_r7 and ENG-56539 (ENG-56539, #34044). Not UTF-8, &#39; or #19a.';
+  assert.deepEqual(refsOf(text), ['#34044', '#12', 'ENG-56539']);
+});
+
+test('open cards of one time are in the order of their IDs', () => {
+  const cards = ['D10', 'D9'].map(id => ({ id, title: id, holds: '#1', raisedAt: 5 }));
+  assert.deepEqual(groupOpen(cards, card => card).work.map(({ id }) => id), ['D9', 'D10']);
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const inEpic = (epic, ...records) => records.map(record => ({ ...entry(record), epic }));
+const stopsOf = async (log, ...refs) => {
+  const { code, stdout, stderr } = await log(['stops', ...refs]);
+  assert.equal(code, 0, stderr);
+
+  return JSON.parse(stdout).sort((left, right) => (left.uid < right.uid ? -1 : 1));
+};
+
+test('stops gives the open stops of every epic that name the work, of any age and depth', withRoot(async ({ root, log }) => {
+  const old = Date.now() - 8 * DAY;
+  await writeEntries(root, [
+    ...inEpic('shop/a', stop({ uid: 'a', title: 'Arm #12?', raisedAt: old, at: old })),
+    ...inEpic('shop/a/b', stop({ uid: 'b', title: 'Arm it?', holds: '#12', refs: ['#12', 'ENG-10'] })),
+    ...inEpic('shop/a/b/c', stop({ uid: 'c', title: 'LIVE: #12 is off' })),
+    ...inEpic('shop/a', stop({ uid: 'd', title: 'Arm #13?' })),
+    ...inEpic('shop/a', stop({ uid: 'e', title: 'Arm #12?' }), stop({ uid: 'e', event: 'updated', at: 2000, title: 'Arm #13?' })),
+    ...inEpic('shop/a', stop({ uid: 'f', title: 'Arm #12?' }), stop({ uid: 'f', event: 'ruled', at: 500, ruling: 'Yes' })),
+  ]);
+  const found = await stopsOf(log, '#12');
+  assert.deepEqual(found.map(({ uid, epic }) => [uid, epic]), [['a', 'shop/a'], ['b', 'shop/a/b'], ['c', 'shop/a/b/c']]);
+  assert.deepEqual(found[1], { uid: 'b', id: 'D1', session: 'one', epic: 'shop/a/b', title: 'Arm it?', raisedAt: 1000, refs: ['#12', 'ENG-10'] });
+  assert.deepEqual((await stopsOf(log, 'ENG-10', '#99')).map(({ uid }) => uid), ['b']);
+  assert.equal((await log(['stops'])).code, 2);
+}));
+
+test('stops reads the open cards only, and passes over a damaged file and a closed directory', withRoot(async ({ root, log, acted, files }) => {
+  const closed = stop({ uid: 'closed', title: 'Arm #12?' });
+  await writeEntries(root, [entry(closed), entry({ ...closed, event: 'updated', at: 1500 }), entry({ ...closed, event: 'withdrawn', at: 2000 })]);
+  assert.equal(files().length, 3);
+  // A read of one of them would fail the command.
+  for (const file of files()) chmodSync(join(acted, file), 0);
+  await writeEntries(root, [entry(stop({ title: 'Arm #12?' })), entry(line({ ref: '#12' }))]);
+  writeFileSync(join(acted, 'stop-0123456789abcdef.json'), '{');
+  mkdirSync(join(root, 'locked'));
+  chmodSync(join(root, 'locked'), 0);
+  assert.deepEqual((await stopsOf(log, '#12')).map(({ uid }) => uid), ['u1']);
+  chmodSync(join(root, 'locked'), 0o700);
+}));
+
+test('a record of version 0.3.0 has a random name and no holds: stops and the digest read it', withRoot(async ({ root, log, acted, digest }) => {
+  mkdirSync(acted, { recursive: true });
+  const store = (id, record) => writeFileSync(join(acted, 'stop-' + id + '.json'), JSON.stringify({ id, ...record }));
+  store('aaaaaaaa0aaaaaaa', stop({ uid: 'open', title: 'Arm #12?' }));
+  store('bbbbbbbb2bbbbbbb', stop({ uid: 'odd', title: 'Move #12?' }));
+  store('cccccccc0ccccccc', stop({ uid: 'done', title: 'Stop #12?' }));
+  store('dddddddd0ddddddd', stop({ uid: 'done', event: 'ruled', at: 2000, title: 'Stop #12?', ruling: 'Yes' }));
+  // Raised by this version and closed by the old one.
+  await writeEntries(root, [entry(stop({ uid: 'mixed', title: 'Turn #12?' }))]);
+  store('eeeeeeee0eeeeeee', stop({ uid: 'mixed', event: 'withdrawn', at: 2000, title: 'Turn #12?' }));
+  assert.deepEqual((await stopsOf(log, '#12')).map(({ uid }) => uid), ['odd', 'open']);
+  const { stops } = await readEpic(root, EPIC);
+  assert.deepEqual([stops[0].holds, stops[0].refs], [null, []]);
+  assert.match((await digest()).html, /Open stops \(2\)/);
+}));
+
+test('a stop with a wrong holds or refs is refused', withRoot(async ({ root }) => {
+  assert.equal(await refusalOf(root, stop({ holds: 3 })), 'holds must be text.');
+  assert.equal(await refusalOf(root, stop({ refs: ['<b>'] })), 'refs must be a list of pull requests and tickets.');
+  assert.equal(await refusalOf(root, stop({ refs: '#1' })), 'refs must be a list of pull requests and tickets.');
+}));
+
+test('the digest has live stops above every line, then the others in the order of the pane', withRoot(async ({ root, digest }) => {
+  const open = (uid, fields) => entry(stop({ uid, decision: 'D' + uid, raisedAt: Number(uid), ...fields }));
+  await writeEntries(root, [
+    open('1', { title: 'Idle', holds: 'nothing' }),
+    open('2', { title: 'Blocked', holds: '#12 <now>' }),
+    open('3', { title: 'LIVE: Checks are off', holds: '#13' }),
+    open('4', { title: 'From before' }),
+    entry(line({ alarm: 'waiver', did: 'Used a waiver' })),
+  ]);
+  const { html, stdout } = await digest();
+  const order = [...html.matchAll(/<h2>([^<]+)|<strong>([^<]+)/g)].map(([, heading, text]) => heading ?? text);
+  assert.deepEqual(order, ['Live in production (1)', 'Checks are off', 'Red (1)', 'Used a waiver', 'Open stops (3)', 'Blocked', 'From before', 'Idle']);
+  assert.match(html, /<article class="red"><span>D3<\/span><div><b>LIVE:<\/b> <strong>Checks are off/);
+  assert.match(html, /Holds: #12 &lt;now&gt;/);
+  assert.match(html, /1 live/);
+  assert.match(stdout, /Open stops: 4\.\nLive D3: Checks are off\nRed L1: Used a waiver/);
 }));

@@ -10,7 +10,8 @@ const JSON_MAX_BYTES = 1024 * 1024
 
 export class ShareMissing extends Error {}
 
-export const acted = (root: string, epic: string) => join(root, epic, 'acted')
+export const ACTED = 'acted'
+export const acted = (root: string, epic: string) => join(root, epic, ACTED)
 
 export const exists = (path: string) =>
   access(path, constants.F_OK).then(
@@ -125,6 +126,16 @@ export const list = (directory: string) =>
     if (error.code === 'ENOENT') return [] as string[]
     throw error
   })
+
+// None for a directory that this user cannot read: a share holds other things than epics.
+export async function listDirectories(directory: string): Promise<string[]> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code ?? '')) return []
+    throw error
+  })
+
+  return entries.filter(entry => entry.isDirectory()).map(({ name }) => name)
+}
 
 // The files of a directory whose names are numbers, in order. Another machine wrote the names: a longer number would be
 // above what `+ 1` can count.

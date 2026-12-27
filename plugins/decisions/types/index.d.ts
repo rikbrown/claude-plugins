@@ -45,6 +45,10 @@ export type StopEvent = Common & {
   title: string
   recommendation: string | null
   ruling: string | null
+  // What waits on the ruling. Null when the card does not say it.
+  holds: string | null
+  // The pull requests and the tickets that the card names.
+  refs: string[]
 }
 
 // What the person said about a line of a digest.

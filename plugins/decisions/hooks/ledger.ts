@@ -2,12 +2,15 @@ import {
   CLAUSE_TEST,
   DIRECTION,
   EPIC_HELP,
+  groupOpen,
   isEpic,
   isStop,
   isUrl,
   normaliseLineId,
   parseLine,
   plural,
+  refsOf,
+  splitBody,
   stopWords,
   textError,
 } from '../log/contract.ts'
@@ -23,6 +26,7 @@ import type {
   Stop,
   StopEvent,
 } from '../types'
+import { cardText } from './cardText'
 
 export const ACTIONS = ['raise', 'log', 'update', 'rule', 'withdraw', 'list'] as const
 export type Action = (typeof ACTIONS)[number]
@@ -39,6 +43,8 @@ export type Item = {
   stop?: unknown
   because?: unknown
   page?: unknown
+  holds?: unknown
+  live?: unknown
 }
 
 // `ids`: these decisions in full. Otherwise: the open decisions in full when `before` is null, and `limit` closed
@@ -154,13 +160,10 @@ function checkOptions(options: unknown): string | null {
 
 type Fields = Partial<Pick<Decision, 'title' | 'body' | 'options' | 'recommendation' | 'because' | 'page'>> & { stop?: Stop }
 
-const CARD_TEXTS = ['title', 'body', 'because', 'page'] as const
-
 // The checked fields of the card that an item sets, and what is wrong with the others.
-function cardFields(item: Item): { fields: Fields; errors: string[] } {
-  const errors: string[] = []
-  const fields: Fields = {}
-  for (const field of CARD_TEXTS) {
+function cardFields(item: Item, current: Decision | null): { fields: Fields; errors: string[]; isHoldsGiven: boolean } {
+  const { errors, isHoldsGiven, ...fields }: Fields & ReturnType<typeof cardText> = cardText(item, current)
+  for (const field of ['because', 'page'] as const) {
     const value = item[field]
     if (value === undefined) continue
     const error = textError(field, value)
@@ -179,9 +182,10 @@ function cardFields(item: Item): { fields: Fields; errors: string[] } {
   else if (item.options !== undefined) fields.options = item.options as DecisionOption[]
   if (isStop(item.stop)) fields.stop = item.stop
 
-  return { fields, errors }
+  return { fields, errors, isHoldsGiven }
 }
 
+const NO_HOLDS = 'holds is missing: one line that names the pull requests and the work that wait on the ruling, or "nothing".'
 const DIRECTION_PAGE = 'a direction check needs page, the URL of a page with pictures.'
 
 // What a session does with a decision that names no clause: first the test, so that a real stop is raised again.
@@ -217,11 +221,12 @@ export type Applied = { ledger: Ledger; touched: Decision[]; left: Decision[] } 
 type Change = { named: string | null; epic: string | null; mention: string | null; now: number }
 
 function raise(ledger: Ledger, items: Item[], { epic, mention, now }: Change): Applied {
-  const checked = items.map(item => cardFields(item))
+  const checked = items.map(item => cardFields(item, null))
   const errors = items.flatMap((item, index) => {
-    const { fields, errors: wrong } = checked[index]!
+    const { fields, errors: wrong, isHoldsGiven } = checked[index]!
     if (item.id !== undefined) wrong.push('raise gives the IDs: leave id out.')
     for (const field of ['title', 'body'] as const) if (item[field] === undefined) wrong.push(`${field} is missing.`)
+    if (!isHoldsGiven) wrong.push(NO_HOLDS)
     if (fields.stop && item.because === undefined) wrong.push(NO_BECAUSE)
     if (fields.stop === DIRECTION && item.page === undefined) wrong.push(DIRECTION_PAGE)
     if (fields.stop === DIRECTION && items.length > 1) wrong.push('raise the direction check in a call of its own.')
@@ -264,7 +269,7 @@ const isMoved = (current: Decision, named: string | null) =>
 
 // A decision that moves to another epic gets a new `uid`: it can come back to the first one, whose log has it closed.
 function updated(current: Decision, item: Item, { named, epic }: Change): Decision | { errors: string[] } {
-  const { fields, errors } = cardFields(item)
+  const { fields, errors } = cardFields(item, current)
   const moves = isMoved(current, named)
   const next: Decision = {
     ...current,
@@ -348,13 +353,27 @@ export function apply(ledger: Ledger, request: ChangeRequest, mention: string | 
   return action === 'raise' ? raise(ledger, items, change) : changeEach(ledger, action, items, change)
 }
 
+export const decisionRefs = ({ title, body }: Decision) => refsOf(`${title}\n${body}`)
+
+export const groupDecisions = (decisions: Decision[]) =>
+  groupOpen(
+    decisions.filter(decision => decision.status === 'open'),
+    ({ id, title, body, raisedAt }) => ({ id, title, holds: splitBody(body).holds, raisedAt }),
+  )
+
+export function openInOrder(ledger: Ledger): Decision[] {
+  const { live, work, nothing } = groupDecisions(ledger.decisions)
+
+  return [...live, ...work, ...nothing]
+}
+
 export type LogEntry = { epic: string; record: LogRecord }
 
 // The change of a decision for the log of its epic. A decision that an earlier version raised has no clause or epic, and
 // is not in the log.
 export function stopEntries(decisions: Decision[], action: ChangeAction, session: string): LogEntry[] {
   return decisions.flatMap(decision => {
-    const { id, uid, stop, because, page, title, raisedAt, changedAt, ruling, epic, status } = decision
+    const { id, uid, stop, because, page, title, body, raisedAt, changedAt, ruling, epic, status } = decision
     if (uid === null || stop === null || because === null || epic === null) return []
     const record: StopEvent = {
       type: 'stop',
@@ -370,6 +389,8 @@ export function stopEntries(decisions: Decision[], action: ChangeAction, session
       title,
       recommendation: recommendationText(decision),
       ruling,
+      holds: splitBody(body).holds,
+      refs: decisionRefs(decision),
     }
 
     return [{ epic, record }]
@@ -594,7 +615,7 @@ export function listText(ledger: Ledger, { ids, before, limit }: Omit<ListQuery,
     const kept = ledger.pending.filter(entry => entry.isKept).length
     if (kept > 0) sections.push(`Kept in this session's store, not yet in the log: ${plural(kept, 'record')}. The next call writes them.`)
     if (ledger.decisions.length === 0) return [...sections, 'The ledger of this worktree is empty.'].join('\n\n')
-    const open = ledger.decisions.filter(decision => decision.status === 'open')
+    const open = openInOrder(ledger)
     const test = clauseTestText(open, ledger.epic)
     if (test) sections.push(test)
     sections.push(open.length === 0 ? 'No open decisions.' : open.map(decisionText).join('\n\n'))

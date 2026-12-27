@@ -28,11 +28,11 @@ export async function runLog($: EngineInterface, args: string[], stdin = ''): Pr
   }
 }
 
-async function writeEntries($: EngineInterface, entries: Entry[]): Promise<{ outcomes: Outcome[] } | Extract<Ran, { problem: string }>> {
-  const ran = await runLog($, ['write'], JSON.stringify({ entries }))
+export async function runJson<T>($: EngineInterface, args: string[], stdin = ''): Promise<{ value: T } | Extract<Ran, { problem: string }>> {
+  const ran = await runLog($, args, stdin)
   if ('problem' in ran) return ran
   try {
-    return { outcomes: JSON.parse(ran.stdout) }
+    return { value: JSON.parse(ran.stdout) }
   } catch {
     return { problem: 'decisions-log gave no answer.', isShareMissing: false }
   }
@@ -59,17 +59,17 @@ export async function flush($: EngineInterface, key: string, call: string | null
     isShareMissing: false,
   }
   if (entries.length === 0) return flushed
-  const written = await writeEntries($, entries)
+  const written = await runJson<Outcome[]>($, ['write'], JSON.stringify({ entries }))
   if ('problem' in written) {
     if (own.length > 0) await changeStored($, key, stored => ({ ledger: keep(stored, own) }))
 
     return { ...flushed, ...written }
   }
-  const outcomeOf = new Map(written.outcomes.map(outcome => [outcome.key, outcome]))
+  const outcomeOf = new Map(written.value.map(outcome => [outcome.key, outcome]))
   const refused = entries.filter(entry => entry.isRetry && outcomeOf.get(entry.key)?.refusal)
   // With no call there is nobody to tell: the record waits for the next call.
   const waiting = new Set(call === null ? refused.map(entry => entry.key) : [])
-  const settled = written.outcomes.filter(outcome => outcome.problem === null && !waiting.has(outcome.key))
+  const settled = written.value.filter(outcome => outcome.problem === null && !waiting.has(outcome.key))
   const done = new Set(settled.map(outcome => outcome.key))
   const wrongEpics = new Set(entries.filter(entry => done.has(entry.key) && outcomeOf.get(entry.key)!.isWrongEpic).map(entry => entry.epic))
   await changeStored($, key, stored => ({ ledger: forgetEpics(keep(dequeue(stored, done), own), wrongEpics) }))
@@ -77,7 +77,7 @@ export async function flush($: EngineInterface, key: string, call: string | null
 
   return {
     ...flushed,
-    problem: written.outcomes.find(({ key: entryKey, problem }) => problem !== null && (call === null || own.includes(entryKey)))?.problem ?? null,
+    problem: written.value.find(({ key: entryKey, problem }) => problem !== null && (call === null || own.includes(entryKey)))?.problem ?? null,
     refusals: new Map(outcomes.flatMap(({ refusal }, index) => (refusal === null ? [] : [[index, refusal] as const]))),
     isWrongEpic: outcomes.some(outcome => outcome.isWrongEpic),
     dropped: refused.map(({ key: entryKey, record }) => {
@@ -96,13 +96,24 @@ function isThere($: EngineInterface, path: string) {
   )
 }
 
+export const rootOf = (key: string) => key.slice(STORE_PREFIX.length)
+
+// A worktree whose parent is missing too can be on a disk that is not mounted: it is not gone.
+export async function isGone($: EngineInterface, root: string): Promise<boolean> {
+  return !(await isThere($, root)) && (await isThere($, root.slice(0, root.lastIndexOf('/')) || '/'))
+}
+
+export async function ledgerKeys($: EngineInterface): Promise<string[]> {
+  return (await $.store.keys()).filter(key => key.startsWith(STORE_PREFIX))
+}
+
 async function sweepLedger($: EngineInterface, key: string): Promise<{ isShareMissing: boolean }> {
-  const root = key.slice(STORE_PREFIX.length)
-  const isGone = !(await isThere($, root)) && (await isThere($, root.slice(0, root.lastIndexOf('/')) || '/'))
+  const root = rootOf(key)
+  const isDeleted = await isGone($, root)
   const now = await $.clock.now()
-  if (isGone) await changeStored($, key, stored => ({ ledger: closeAll(stored, baseName(root), now) }))
+  if (isDeleted) await changeStored($, key, stored => ({ ledger: closeAll(stored, baseName(root), now) }))
   const { problem, dropped, isShareMissing } = await flush($, key, null)
-  if (isGone && problem === null) {
+  if (isDeleted && problem === null) {
     // No later call can correct these records.
     if (dropped.length > 0) await $.ui.toast(`Not in the log, from the deleted worktree ${baseName(root)}: ${dropped.map(({ reason }) => reason).join(' ')}`)
     await $.store.delete(key)
@@ -112,10 +123,9 @@ async function sweepLedger($: EngineInterface, key: string): Promise<{ isShareMi
 }
 
 // Writes what earlier sessions of this machine kept, closes the decisions of worktrees that no longer exist, and deletes
-// the ledgers of those. A worktree whose parent is missing too can be on a disk that is not mounted: it stays.
+// the ledgers of those.
 export async function sweep($: EngineInterface) {
-  for (const key of await $.store.keys()) {
-    if (!key.startsWith(STORE_PREFIX)) continue
+  for (const key of await ledgerKeys($)) {
     const { isShareMissing } = await sweepLedger($, key).catch(() => ({ isShareMissing: false }))
     if (isShareMissing) return
   }
