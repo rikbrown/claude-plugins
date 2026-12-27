@@ -10,6 +10,16 @@ choices with a digest page, and the answers that Claude gives you.
   it a stop, and one sentence that says why the clause applies. The six clauses are `CLAUSES` in
   [`log/contract.ts`](log/contract.ts), the one place that words them. A seventh reason, `direction`, is the one
   direction check of an epic, with a page of pictures.
+- Each raise says what waits on the ruling, in `holds`: the pull requests and the work, or `nothing`. `live` marks a
+  fault that is live in production for users outside the staff. The card stores both in its text, as a title that starts
+  with `LIVE:` and a last body line `Holds: …`, so a session with an older version shows them too. A session can also
+  write these forms in place of the fields.
+- Open cards have one order in the pane, the band, `list` and the digest: live, then the cards that work waits on, then
+  the cards that hold nothing, each oldest first. A card with no `Holds:` line counts as one that work waits on.
+- A raise that names a pull request (`#12`) or a ticket (`ENG-34`) lists the open cards of other sessions that name the
+  same one, and says which card stays: a live one, then the earlier one. It looks in the ledgers of this machine and in
+  the log of every epic. The raise is not refused: two questions about one pull request can both be right.
+- The result for a live card tells Claude to ring for that card alone, and to build the fix first.
 - A raise with no clause is refused. The refusal gives Claude the clause test, and says to act and log if no clause
   applies. A subagent cannot raise: it reports the stop to its session.
 - The tool gives the IDs (`D1`, `D2`, …), so Claude cannot use an ID that the ledger does not have.
@@ -33,10 +43,10 @@ epic is a path such as `shop/previews`: Claude gives it once, and the plugin kee
 `~/.shared`, or `DECISIONS_LOG_ROOT`. It must hold the file `.agent-share-ready`, which tells a mounted share from an
 empty mount point. To use a local directory as the root, make that file in it once.
 
-- `decisions-log digest` builds one static page and publishes it with your command: red lines first (an owner waiver,
-  drift from the plan, an eval that blocks), then the lines that you are most likely to change, then the routine ones,
-  then the open stops of every session of the epic. A new or changed line has its screenshot. Earlier digests are folded
-  below.
+- `decisions-log digest` builds one static page and publishes it with your command: live open stops first, then red
+  lines (an owner waiver, drift from the plan, an eval that blocks), then the lines that you are most likely to change,
+  then the routine ones, then the other open stops of every session of the epic. A new or changed line has its
+  screenshot. Earlier digests are folded below.
 - A line stays new until a digest that shows it is published. When nothing changed, no page is built. One digest of an
   epic runs at a time.
 - Each line has a number. Answer with it, such as "L14: undo it". Claude records your words with `rule`, and the next
@@ -65,8 +75,11 @@ decisions-log rule --epic shop/previews L14 <<'EOF'
 undo it
 EOF
 decisions-log show --epic shop/previews L14
+decisions-log stops '#12' ENG-34
 decisions-log digest --epic shop/previews --publish 'publish-page "$1"'
 ```
+
+`stops` prints the open stops of every epic that name one of the references, as JSON.
 
 `digest` runs the publish command with the directory of the page as `$1`, so a scheduled job needs no Claude session. The
 lines count as shown only when that command exits 0. The command and its child processes end after 5 minutes, or at a
@@ -138,6 +151,10 @@ Pick **user** scope.
   while the mod loads or reloads keeps its text bright and makes no reply at its end.
 - The tool cannot know whether a clause is true. The digest shows each stop with its clause and its reason, and counts the
   raises of the epic by clause.
+- The search at a raise matches `#12` of two repositories, and shows 5 cards at most. Two machines that raise at the same
+  moment can miss each other. When the log does not answer in 25 seconds, the result says that it was not searched. A
+  card that version 0.3.0 wrote is matched on its title only.
+- An older session that replaces the title or the body of a card can remove `LIVE:` or `Holds:`.
 - While the root is missing, a second direction check of an epic is raised. The log refuses it when the root is back, and
   the next result says so.
 - When something ends the `digest` command with SIGKILL, its publish command goes on with no time limit.
