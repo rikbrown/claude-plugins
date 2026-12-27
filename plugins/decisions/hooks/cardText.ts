@@ -10,10 +10,14 @@ type CardText = Partial<Stored> & { errors: string[] }
 export function cardText({ title, body, live, holds }: Given, current: Stored | null): CardText {
   const errors: string[] = []
   const check = (field: 'title' | 'body' | 'holds', value: unknown) => {
-    const error = value === undefined ? null : textError(field, value)
+    if (value === undefined) return undefined
+    const error = textError(field, value)
+    const text = String(value).trim()
     if (error !== null) errors.push(error)
+    else if (field !== 'body' && /[\r\n]/.test(text)) errors.push(`${field} must be one line.`)
+    else return text
 
-    return value === undefined || error !== null ? undefined : (value as string).trim()
+    return undefined
   }
   const checkLength = (field: 'title' | 'body', text: string, mark: string) => {
     const error = textError(field, text, mark)
@@ -40,15 +44,14 @@ export function cardText({ title, body, live, holds }: Given, current: Stored | 
   const parts = newBody === undefined ? null : splitBody(newBody)
   const field = check('holds', holds)
   const line = parts === null || parts.holds === null ? undefined : check('holds', parts.holds)
-  if (field?.includes('\n')) errors.push('holds must be one line.')
-  else if (field !== undefined && line !== undefined && field !== line) errors.push('holds and the last body line "Holds:" differ. Give one of them.')
+  if (field !== undefined && line !== undefined && field !== line) errors.push('holds and the last body line "Holds:" differ. Give one of them.')
   else if (parts?.text === '') errors.push('body is empty.')
   else if (parts && splitBody(parts.text).holds !== null) errors.push('body ends with two "Holds:" lines. Keep one.')
   else {
     const was = current && splitBody(current.body)
     const text = parts?.text ?? was?.text
     if (text !== undefined && (parts || field !== undefined)) {
-      result.body = checkLength('body', joinBody(text, field ?? line ?? was?.holds ?? null), 'its "Holds:" line')
+      result.body = checkLength('body', joinBody(text, field ?? line ?? (was?.holds || null)), 'its "Holds:" line')
     }
   }
 

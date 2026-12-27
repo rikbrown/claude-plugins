@@ -42,6 +42,7 @@ test('a raise refuses a missing, a wrong and a contradictory mark', async () => 
     [{ ...unheld, body: 'Why.\nHolds:' }, 'holds is empty.'],
     [{ ...card, holds: 3 }, 'holds must be text.'],
     [{ ...card, holds: '#1\n#2' }, 'holds must be one line.'],
+    [{ ...card, title: 'One\rTwo' }, 'title must be one line.'],
     [{ ...card, holds: 'x'.repeat(501) }, 'holds has at most 500 characters.'],
     [{ ...unheld, body: 'Why.\nHolds: ' + 'x'.repeat(501) }, 'holds has at most 500 characters.'],
     [{ ...card, live: 'yes' }, 'live must be true or false.'],
@@ -140,6 +141,8 @@ test('the end of an old card cannot keep its ruling out of the log', async ($, o
   const { commands } = host(on, { stored: { [KEY]: { next: 3, epic: EPIC, pending: [], decisions: [old('D1', ' ' + 'x'.repeat(600)), old('D2', ''), old('D3', '')] } } })
   await start($)
   await $.tool.call({ tool: TOOL, action: 'rule', items: [{ id: 'D1', ruling: 'Yes' }, { id: 'D2', ruling: 'Yes' }] })
-  const records = commands.flatMap(({ entries }) => entries.map(({ record }) => parseRecord(record)))
+  await $.tool.call({ tool: TOOL, action: 'update', items: [{ id: 'D3', body: 'New.' }] })
+  expect((await $.tool.call({ tool: TOOL, action: 'list', ids: ['D3'] })).result).not.toEqual(expect.stringContaining('Holds:'))
+  const records = commands.flatMap(({ entries }) => entries.map(({ record }) => parseRecord(record))).slice(0, 2)
   expect(records).toEqual([expect.objectContaining({ event: 'ruled', holds: 'x'.repeat(500) }), expect.objectContaining({ event: 'ruled', holds: null })])
 })

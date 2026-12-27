@@ -102,6 +102,16 @@ test('the pane closes when the last open decision closes', async ($, on) => {
   expect(closed).toEqual(['decisions'])
 })
 
+test('a pane that does not open or close refuses no call', async ($, on) => {
+  host(on, { hasPane: false })
+  on('ui.panes', () => ({ deny: 'No pane.' }))
+  await start($)
+  const raised = await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [decision('One')] })
+  expect(raised.result).toEqual(expect.stringMatching(/^Raised D1/))
+  const ruled = await $.tool.call({ tool: TOOL, action: 'rule', items: [{ id: 'D1', ruling: 'D1a' }] })
+  expect(ruled.result).toEqual(expect.stringContaining('D1'))
+})
+
 test('an open decision draws each option in full, as a button that fills the prompt', async ($, on) => {
   const filled: string[] = []
   const long = 'A long option label that must wrap over several rows of a narrow pane and keep every word of it'
@@ -147,17 +157,27 @@ const paneOf = ($: Engine, surface: (typeof SURFACES)[number], bodyColumns = 60)
     props: { title: 'Decisions', isFocused: false, bodyColumns, placement: 'dock' } as unknown as RenderPropsOf['Pane'],
   })
 
+// The keys and the texts of the drawn nodes that match, in the order of the screen.
+const inOrder = async (view: Awaited<ReturnType<typeof paneOf>>, pattern: RegExp) =>
+  (await view.findAll({ text: /./ })).flatMap(({ key, text }) => {
+    const [, ...groups] = pattern.exec(key ?? text ?? '') ?? []
+
+    return groups.find(group => group !== undefined) ?? []
+  })
+
 test('a live card is first and marked in the pane and the band, and each card shows what it holds once', async ($, on) => {
   host(on)
   on('ui.scroll', () => ({ value: {} }) as never)
   on('ui.toast', () => ({ value: undefined }))
   await start($)
   const items = [decision('One'), { ...decision('Two'), holds: '#12' }, { ...decision('Three'), live: true, holds: '#13 and its stack' }]
-  await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items })
+  await $.tool.call({ tool: TOOL, action: 'raise', epic: EPIC, items: [...items, { ...decision('Four'), holds: '#14' }] })
+  await $.tool.call({ tool: TOOL, action: 'update', items: [{ id: 'D2', title: 'Changed last' }] })
 
   for (const surface of SURFACES) {
     const pane = await paneOf($, surface)
-    for (const text of ['Live in production · 1', 'Work waits · 1', 'Nothing waits · 1', 'LIVE', /holds #12/, /holds #13 and its stack/]) {
+    expect(await inOrder(pane, /^(row-D\d)$|^(.*) · \d$/)).toEqual(['Live in production', 'row-D3', 'Work waits', 'row-D2', 'row-D4', 'Nothing waits', 'row-D1'])
+    for (const text of ['Live in production · 1', 'Work waits · 2', 'Nothing waits · 1', 'LIVE', /holds #12/, /holds #13 and its stack/]) {
       expect(await pane.find({ text })).toBeTruthy()
     }
     expect(await pane.find({ text: /holds nothing/ })).toBeUndefined()
@@ -172,6 +192,7 @@ test('a live card is first and marked in the pane and the band, and each card sh
       component: 'AbovePrompt',
       props: { hasSurvey: false } as unknown as RenderPropsOf['AbovePrompt'],
     })
+    expect(await inOrder(band, /^band-(D\d)$/)).toEqual(['D3', 'D2', 'D4', 'D1'])
     expect(await band.find({ text: /LIVE D3/ })).toBeTruthy()
     expect(await band.find({ text: /LIVE D2/ })).toBeUndefined()
   }

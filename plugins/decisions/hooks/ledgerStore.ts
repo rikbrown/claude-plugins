@@ -21,9 +21,12 @@ const hasOpen = (value: Ledger) => value.decisions.some(decision => decision.sta
 async function setLedger($: EngineInterface, value: Ledger) {
   const before = await read($, ledger)
   await update($, ledger, () => value)
-  if (hasOpen(before) && !hasOpen(value) && (await $.ui.panes()).some(pane => pane.id === PANE)) {
-    await $.ui.close({ id: PANE })
-  }
+  // The ledger is stored: a pane that does not close must not refuse the call.
+  if (hasOpen(before) && !hasOpen(value)) await closePane($).catch(() => undefined)
+}
+
+async function closePane($: EngineInterface) {
+  if ((await $.ui.panes()).some(pane => pane.id === PANE)) await $.ui.close({ id: PANE })
 }
 
 export async function readStored($: EngineInterface, key: string): Promise<Ledger> {

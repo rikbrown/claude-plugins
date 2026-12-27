@@ -8,7 +8,7 @@ import type { LineRuling, LogLine, LogRecord, StopEvent } from '../types/index.d
 import type { Entry, OpenStop, Outcome } from './contract.ts'
 import { readNumbers, readRuns } from './digests.ts'
 import type { Run } from './digests.ts'
-import { ACTED, acted, ageOf, createOnce, exists, list, listDirectories, listNumbers, placeOnce, readAll, readBytes, readJson, requireShare, writeOnce } from './files.ts'
+import { ACTED, acted, ageOf, createOnce, exists, list, listDirectories, listNumbers, passLocked, placeOnce, readAll, readBytes, readJson, requireShare, writeOnce } from './files.ts'
 import { HOLD_MS } from './limits.ts'
 
 const PICTURE_MAX_BYTES = 10 * 1024 * 1024
@@ -45,6 +45,7 @@ const EVENTS: Record<StopEvent['event'], { code: string; rank: number; isClosing
 }
 const CLOSING_CODES = Object.values(EVENTS).flatMap(({ code, isClosing }) => (isClosing ? [code] : []))
 const CARD_LENGTH = 8
+const cardOf = (uid: string) => hash(uid).slice(0, CARD_LENGTH)
 
 // A second try of the same record gives the same file: a line leaves its time out, because a shell makes a new one.
 function recordId(record: LogRecord): string {
@@ -55,9 +56,9 @@ function recordId(record: LogRecord): string {
       return hash(Object.entries(content).sort(([left], [right]) => (left < right ? -1 : 1)))
     }
     case 'stop':
-      // The card, its event, then the rest: a listing shows which cards are closed. See `openNames`.
+      // The card, its event, then the rest: a listing shows which cards are closed. See `splitStops`.
       return (
-        hash(record.uid).slice(0, CARD_LENGTH) +
+        cardOf(record.uid) +
         EVENTS[record.event].code +
         hash([record.uid, record.event, record.at]).slice(CARD_LENGTH + 1)
       )
@@ -194,25 +195,25 @@ function parseStored(name: string, stored: unknown): StoredLine | StoredStop | S
 
 const stopNames = (names: string[]) => names.filter(name => name.startsWith('stop-'))
 
-// The stops without the cards that have an opening and a closing event. A name that version 0.3.0 wrote is random: it
-// shares its first characters with no other, and stays.
-function openNames(names: string[]): string[] {
+// `names`: the stops without the cards that have an opening and a closing event. `closed`: the cards with a closing
+// event. A name that version 0.3.0 wrote is random: it shares its first characters with no other, and stays.
+function splitStops(all: string[]): { names: string[]; closed: Set<string> } {
   const start = 'stop-'.length
-  const cardOf = (name: string) => name.slice(start, start + CARD_LENGTH)
+  const cardIn = (name: string) => name.slice(start, start + CARD_LENGTH)
   const isClosing = (name: string) => CLOSING_CODES.includes(name[start + CARD_LENGTH]!)
-  const stops = stopNames(names)
-  const opened = new Set(stops.filter(name => !isClosing(name)).map(cardOf))
-  const closed = new Set(stops.filter(isClosing).map(cardOf))
+  const stops = stopNames(all)
+  const opened = new Set(stops.filter(name => !isClosing(name)).map(cardIn))
+  const closed = new Set(stops.filter(isClosing).map(cardIn))
 
-  return stops.filter(name => !(opened.has(cardOf(name)) && closed.has(cardOf(name))))
+  return { names: stops.filter(name => !(opened.has(cardIn(name)) && closed.has(cardIn(name)))), closed }
 }
+
+const readRecord = async (directory: string, name: string) =>
+  RECORD.test(name) ? parseStored(name, await readJson(join(directory, name))) : null
 
 async function readRecords(directory: string, pick = (names: string[]) => names) {
   const names = pick((await list(directory)).filter(name => /^(line|stop|ruling)-.*\.json$/.test(name)))
-  const found = await readAll(names, async name => ({
-    name,
-    record: RECORD.test(name) ? parseStored(name, await readJson(join(directory, name))) : null,
-  }))
+  const found = await readAll(names, async name => ({ name, record: await readRecord(directory, name) }))
 
   return {
     records: found.flatMap(({ record }) => (record === null ? [] : [record])),
@@ -271,16 +272,28 @@ async function findEpics(root: string): Promise<string[]> {
 // The open stops of every epic that name one of `refs`.
 export async function findStops(root: string, refs: string[]): Promise<OpenStop[]> {
   await requireShare(root)
-  const found = await readAll(await findEpics(root), async epic => {
-    const { records } = await readRecords(acted(root, epic), openNames)
-    const stops = currentStops(records.filter(record => record.type === 'stop')).filter(isOpen)
+  const epics = await readAll(await findEpics(root), async epic => ({
+    epic,
+    ...splitStops(await list(acted(root, epic)).catch(passLocked<string[]>([]))),
+  }))
+  // One pool for the files of all epics.
+  const files = epics.flatMap(({ epic, names }) => names.map(name => ({ epic, name })))
+  const read = await readAll(files, async ({ epic, name }) => ({
+    epic,
+    record: await readRecord(acted(root, epic), name).catch(passLocked(null)),
+  }))
+  const found = epics.flatMap(({ epic, closed }) => {
+    const stops = read.flatMap(({ epic: of, record }) => (of === epic && record?.type === 'stop' ? [record] : []))
 
-    return stops.map(({ uid, decision, session, title, raisedAt, refs: named }) => ({
-      uid, id: decision, session, epic, title, raisedAt, refs: [...new Set([...named, ...refsOf(title)])],
-    }))
+    // A card that both versions wrote can have a closing event that `names` leaves out.
+    return currentStops(stops)
+      .filter(stop => isOpen(stop) && !closed.has(cardOf(stop.uid)))
+      .map(({ uid, decision, session, title, raisedAt, refs: named }) => ({
+        uid, id: decision, session, epic, title, raisedAt, refs: [...new Set([...named, ...refsOf(title)])],
+      }))
   })
 
-  return found.flat().filter(stop => stop.refs.some(ref => refs.includes(ref)))
+  return found.filter(stop => stop.refs.some(ref => refs.includes(ref)))
 }
 
 export const stateHash = (epic: Epic) =>

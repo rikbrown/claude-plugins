@@ -66,7 +66,7 @@ export function registerDecisionViews(on: On) {
       const stored = request.action === 'update' ? value.decisions.find(candidate => candidate.id === id) : undefined
       const { title, body: text } = cardText(item, stored ?? null)
       // An update that changes only what the card holds shows that line, not the body again.
-      const body = item.body === undefined && item.holds !== undefined ? holdsLine(item.holds) : text
+      const body = item.body === undefined && item.holds !== undefined ? holdsLine(item.holds.trim()) : text
       const clause = because && isStop(stop) ? clauseText({ stop, because, page }) : null
 
       return (
@@ -263,7 +263,9 @@ export function registerDecisionViews(on: On) {
             toast($, await jump($, decision, 'latest'))
           }}
         >
-          <Text dimColor>{prefix}</Text>
+          <Text dimColor={!isUrgent} color={isUrgent ? LIVE_COLOR : undefined}>
+            {prefix}
+          </Text>
           {isUrgent ? (
             <Text bold inverse color={LIVE_COLOR}>
               {badge}
@@ -288,7 +290,7 @@ export function registerDecisionViews(on: On) {
       const { holds } = splitBody(decision.body)
       const indent = ' '.repeat(`${MARKS.open} ${decision.id}  `.length)
 
-      return holds === null || shown === decision.id ? [] : [<Text dimColor>{truncate(`${indent}holds ${holds}`, width)}</Text>]
+      return !holds || shown === decision.id ? [] : [<Text dimColor>{truncate(`${indent}holds ${holds}`, width)}</Text>]
     }
     const { live, work, nothing, all } = groupDecisions(value.decisions)
     const openGroup = (heading: RenderElement, rows: Decision[], isHoldsShown: boolean) =>

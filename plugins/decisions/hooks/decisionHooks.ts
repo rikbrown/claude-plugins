@@ -9,8 +9,9 @@ import { normaliseReplyId, replyTitle } from './replies'
 export const TOOL = 'mcp__decisions__decisions'
 export const COMMAND = 'decisions'
 const SUBAGENT_RAISE =
-  'Only the session that the person talks to raises decisions. If a stop clause applies, put the question, the clause and ' +
-  'your recommendation in your report. If none applies, act on the recommendation and use action "log".'
+  'Only the session that the person talks to raises decisions. If a stop clause applies, put the question, the clause, your ' +
+  'recommendation, the work that waits on it and whether the fault is live in production in your report. If none ' +
+  'applies, act on the recommendation and use action "log".'
 
 export function registerDecisionHooks(on: On) {
   on('tool.call', { tool: TOOL }, async ($, e) => {

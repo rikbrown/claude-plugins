@@ -82,6 +82,15 @@ export async function createOnce(path: string, body: string): Promise<boolean> {
 // block the open.
 const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 const NOT_A_FILE = ['ENOENT', 'ENOTDIR', 'ELOOP']
+const NO_ACCESS = ['EACCES', 'EPERM']
+
+// For a search across epics: what this user cannot read is passed over. Any other error stays one.
+export const passLocked =
+  <T>(instead: T) =>
+  (error: NodeJS.ErrnoException): T => {
+    if (NO_ACCESS.includes(error.code ?? '')) return instead
+    throw error
+  }
 
 // The content of a regular file, or why the log does not take it. An error of the read is an error here too: a share
 // that fails for a moment does not make a file a damaged one.
@@ -112,10 +121,10 @@ export async function readJson(path: string): Promise<unknown> {
   }
 }
 
-export async function readAll<T>(names: string[], read: (name: string) => Promise<T>, pool = READ_POOL): Promise<T[]> {
+export async function readAll<I, T>(items: I[], read: (item: I) => Promise<T>, pool = READ_POOL): Promise<T[]> {
   const results: T[] = []
-  for (let start = 0; start < names.length; start += pool) {
-    results.push(...(await Promise.all(names.slice(start, start + pool).map(read))))
+  for (let start = 0; start < items.length; start += pool) {
+    results.push(...(await Promise.all(items.slice(start, start + pool).map(read))))
   }
 
   return results
@@ -130,7 +139,7 @@ export const list = (directory: string) =>
 // None for a directory that this user cannot read: a share holds other things than epics.
 export async function listDirectories(directory: string): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-    if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code ?? '')) return []
+    if (['ENOENT', 'ENOTDIR', ...NO_ACCESS].includes(error.code ?? '')) return []
     throw error
   })
 

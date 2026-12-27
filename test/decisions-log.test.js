@@ -715,14 +715,30 @@ test('stops reads the open cards only, and passes over a damaged file and a clos
   const closed = stop({ uid: 'closed', title: 'Arm #12?' });
   await writeEntries(root, [entry(closed), entry({ ...closed, event: 'updated', at: 1500 }), entry({ ...closed, event: 'withdrawn', at: 2000 })]);
   assert.equal(files().length, 3);
-  // A read of one of them would fail the command.
-  for (const file of files()) chmodSync(join(acted, file), 0);
+  // A read of one of them would give an open stop.
+  for (const file of files()) {
+    writeFileSync(join(acted, file), JSON.stringify({ id: file.slice(5, -5), ...stop({ uid: 'read', title: 'Arm #12?' }) }));
+  }
   await writeEntries(root, [entry(stop({ title: 'Arm #12?' })), entry(line({ ref: '#12' }))]);
   writeFileSync(join(acted, 'stop-0123456789abcdef.json'), '{');
-  mkdirSync(join(root, 'locked'));
-  chmodSync(join(root, 'locked'), 0);
   assert.deepEqual((await stopsOf(log, '#12')).map(({ uid }) => uid), ['u1']);
-  chmodSync(join(root, 'locked'), 0o700);
+}));
+
+test('stops passes over what this user cannot read', withRoot(async ({ root, log }) => {
+  const other = join(root, 'shop', 'other', 'acted');
+  await writeEntries(root, [
+    entry(stop({ title: 'Arm #12?' })),
+    ...inEpic('shop/other', stop({ uid: 'file', title: 'Arm #12?' })),
+    ...inEpic('shop/shut', stop({ uid: 'directory', title: 'Arm #12?' })),
+  ]);
+  mkdirSync(join(root, 'locked'));
+  const locked = [join(root, 'locked'), join(root, 'shop', 'shut', 'acted'), join(other, readdirSync(other)[0])];
+  for (const path of locked) chmodSync(path, 0);
+  try {
+    assert.deepEqual((await stopsOf(log, '#12')).map(({ uid }) => uid), ['u1']);
+  } finally {
+    for (const path of locked) chmodSync(path, 0o700);
+  }
 }));
 
 test('a record of version 0.3.0 has a random name and no holds: stops and the digest read it', withRoot(async ({ root, log, acted, digest }) => {
@@ -735,6 +751,15 @@ test('a record of version 0.3.0 has a random name and no holds: stops and the di
   // Raised by this version and closed by the old one.
   await writeEntries(root, [entry(stop({ uid: 'mixed', title: 'Turn #12?' }))]);
   store('eeeeeeee0eeeeeee', stop({ uid: 'mixed', event: 'withdrawn', at: 2000, title: 'Turn #12?' }));
+  // Closed by this version, after both versions wrote an opening event.
+  store('ffffffff0fffffff', stop({ uid: 'old first', title: 'Drop #12?' }));
+  store('0123456701234567', stop({ uid: 'new first', event: 'updated', at: 1500, title: 'Drop #12?' }));
+  await writeEntries(root, [
+    entry(stop({ uid: 'old first', event: 'updated', at: 1500, title: 'Drop #12?' })),
+    entry(stop({ uid: 'old first', event: 'ruled', at: 2000, title: 'Drop #12?', ruling: 'Yes' })),
+    entry(stop({ uid: 'new first', title: 'Drop #12?' })),
+    entry(stop({ uid: 'new first', event: 'withdrawn', at: 2000, title: 'Drop #12?' })),
+  ]);
   assert.deepEqual((await stopsOf(log, '#12')).map(({ uid }) => uid), ['odd', 'open']);
   const { stops } = await readEpic(root, EPIC);
   assert.deepEqual([stops[0].holds, stops[0].refs], [null, []]);

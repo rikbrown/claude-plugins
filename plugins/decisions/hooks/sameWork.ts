@@ -7,6 +7,7 @@ import { baseName, isGone, ledgerKeys, rootOf, runJson } from './epicLog'
 import type { Flushed } from './epicLog'
 import { decisionRefs } from './ledger'
 import { readStored, storeKey } from './ledgerStore'
+import { truncate } from './text'
 
 const SHOWN_MAX = 5
 const SUMMARY_MAX = 80
@@ -35,11 +36,13 @@ async function readLedgers($: EngineInterface): Promise<{ stops: OpenStop[]; kno
 
 type Card = Pick<OpenStop, 'uid' | 'title' | 'raisedAt'>
 
+const compareText = (left: string, right: string) => (left === right ? 0 : left < right ? -1 : 1)
+
 // Which of two cards for one question stays. Each of the two sessions gets the same answer.
 const byStay = (left: Card, right: Card) =>
   Number(isLive(right.title)) - Number(isLive(left.title)) ||
   left.raisedAt - right.raisedAt ||
-  ((left.uid ?? '') < (right.uid ?? '') ? -1 : 1)
+  compareText(left.uid ?? '', right.uid ?? '')
 
 type Match = { mine: Decision; theirs: OpenStop; refs: string[]; isMineKept: boolean }
 
@@ -93,9 +96,7 @@ function matchText(matches: Match[], now: number): string | null {
 
 // The session puts it in a shell command, between quotes.
 function ringSummary(title: string): string {
-  const plain = title.replace(/["`$\\]/g, '')
-
-  return plain.length > SUMMARY_MAX ? `${plain.slice(0, SUMMARY_MAX - 1)}…` : plain
+  return truncate(title.replace(/["`$\\]/g, ''), SUMMARY_MAX)
 }
 
 export const liveText = ({ id, title, stop }: Decision, isContested: boolean) =>
