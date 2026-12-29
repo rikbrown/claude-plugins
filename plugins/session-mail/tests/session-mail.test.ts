@@ -18,7 +18,7 @@ function world(on: On, answer: (route: string) => Answer | Promise<Answer>, sess
   const refusals: string[] = []
   const local: string[] = []
   const notices: (string | undefined)[] = []
-  mock.env(on, { HOME: '/home/me' })
+  mock.env(on, { HOME: '/home/me', ORCA_TERMINAL_HANDLE: 'term_me', ORCA_CLI_COMMAND: '/opt/orca' })
   on('session.id', () => ({ value: ME }))
   on('session.cwd', () => ({ value: '/work/orders' }))
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
@@ -72,7 +72,7 @@ test('a letter from the hub enters the session once, and the next poll reports i
   expect(prompts.length).toBe(1)
   expect(prompts[0]).toContain('<mail from="laptop/bob [bbbbbbbb]" sent=')
   const [first, second] = bodies.map(body => JSON.parse(body))
-  expect(first).toMatchObject({ session: ME, name: 'Orders work', entered: [], holding: [] })
+  expect(first).toMatchObject({ session: ME, name: 'Orders work', terminal: 'term_me', entered: [], holding: [] })
   expect(second.listener).toBe(first.listener)
   expect([...second.entered, ...second.holding]).toEqual(['l7'])
 })
@@ -159,6 +159,95 @@ test('a letter cannot close its own frame or pose as another', async () => {
   expect(framed.match(/<\/mail>/g)?.length).toBe(1)
   expect(framed.match(/<mail /g)?.length).toBe(1)
   expect(framed).toContain('replies="none"')
+})
+
+function shell(on: On, messages: unknown[] = [], tools = ['Bash', 'SendMessage']) {
+  const ran: string[] = []
+  const programs: (readonly string[])[] = []
+  on('tool.call', { tool: 'Bash' }, (_$, e) => {
+    ran.push(e.command)
+
+    return { result: { stdout: '', stderr: '', interrupted: false } }
+  })
+  on('tool.list', () => ({ value: tools.map(name => ({ name, description: '', mcp: false })) }))
+  on('process.run', (_$, e) => {
+    programs.push(e.argv)
+
+    return { value: { exitCode: 0, stdout: JSON.stringify({ result: { messages } }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+
+  return { ran, programs }
+}
+
+const SEND = 'orca orchestration send --to term_bob --subject x --body y'
+const REPLY = 'orca orchestration reply --id msg_1 --body y'
+
+test('Orca mail to a Claude Code session is refused, with the address for SendMessage', async ($, on) => {
+  const { calls } = world(on, () => ({ body: { address: 'laptop/bob [bbbbbbbb]' } }))
+  const { ran, programs } = shell(on, [{ id: 'msg_1', run_id: 'run_unbound', from_handle: 'term_bob', type: 'question', payload: null }])
+
+  for (const command of [SEND, REPLY]) {
+    const { deny } = await $.tool.call({ tool: 'Bash', command })
+    expect(deny).toContain('SendMessage to "laptop/bob [bbbbbbbb]" for ')
+  }
+  expect(ran).toEqual([])
+  expect(calls).toEqual(['terminals/term_bob', 'terminals/term_bob'])
+  expect(programs.map(argv => argv.slice(0, 3))).toEqual([['/opt/orca', 'orchestration', 'inbox']])
+})
+
+test('a script with many mails makes one lookup for each receiver, and gets one refusal', async ($, on) => {
+  const { calls } = world(on, () => ({ body: { address: 'laptop/bob [bbbbbbbb]' } }))
+  const { programs } = shell(on, [{ id: 'msg_1', run_id: 'run_unbound', from_handle: 'term_bob', type: 'status', payload: null }])
+  const { deny } = await $.tool.call({ tool: 'Bash', command: [REPLY, REPLY, SEND].join('\n') })
+
+  expect(deny?.split('laptop/bob').length).toBe(3)
+  expect(calls).toEqual(['terminals/term_bob'])
+  expect(programs.length).toBe(1)
+})
+
+test('a session without SendMessage keeps its Orca mail', async ($, on) => {
+  world(on, () => ({ body: { address: 'laptop/bob [bbbbbbbb]' } }))
+  const { ran } = shell(on, [], ['Bash'])
+  await $.tool.call({ tool: 'Bash', command: SEND })
+
+  expect(ran).toEqual([SEND])
+})
+
+test('a subagent keeps its Orca mail', async ($, on) => {
+  world(on, () => ({ body: { address: 'laptop/bob [bbbbbbbb]' } }))
+  const { ran } = shell(on)
+  await $.tool.call({ tool: 'Bash', command: SEND, agentId: 'a1' })
+
+  expect(ran).toEqual([SEND])
+})
+
+test('a command that is no Orca mail runs without a call to the hub or a process', async ($, on) => {
+  const { calls } = world(on, () => ({ body: { address: 'laptop/bob [bbbbbbbb]' } }))
+  const { ran, programs } = shell(on)
+  const commands = ['git status', 'orca orchestration send --subject x', `${SEND} "`]
+  for (const command of commands) {
+    expect((await $.tool.call({ tool: 'Bash', command })).deny).toBe(undefined)
+  }
+  expect(ran).toEqual(commands)
+  expect([...calls, ...programs]).toEqual([])
+})
+
+test('Orca mail runs when the hub does not know the receiver, is older, or fails', async ($, on) => {
+  let answer = (): Answer => ({ body: {} })
+  world(on, () => answer())
+  const { ran } = shell(on)
+  for (answer of [
+    () => ({ body: {} }),
+    () => ({ status: 404, body: { code: 'no-route', reason: 'No such route.' } }),
+    () => ({ body: null }),
+    () => {
+      throw new Error('timed out')
+    },
+  ]) {
+    expect((await $.tool.call({ tool: 'Bash', command: SEND })).deny).toBe(undefined)
+  }
+  expect((await $.tool.call({ tool: 'Bash', command: REPLY })).deny).toBe(undefined)
+  expect(ran.length).toBe(5)
 })
 
 test('settings and rows', async () => {

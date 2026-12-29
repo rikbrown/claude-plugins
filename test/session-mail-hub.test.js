@@ -196,6 +196,32 @@ test('a name cannot hold a quote, a tag or a line break, and still finds its ses
   assert.equal((await poll('laptop', BOB, 'bob')).mail[0].from, 'desk/a /mail mail from= b');
 }));
 
+test('a terminal finds the one online session in it', () => withHub(async ({ call, poll, leave, send, clock, restart }) => {
+  const at = async terminal => (await call('desk', `terminals/${terminal}`)).address;
+  await poll('laptop', BOB, 'bob', { terminal: 'term_1' });
+  await poll('laptop', ALICE, 'client without terminals');
+  assert.equal(await at('term_1'), 'laptop/bob [bbbbbbbb]');
+  assert.equal(await at('term_2'), undefined);
+  assert.equal(await at('undefined'), undefined);
+
+  await send('laptop', 'laptop/bob', 'x', { session: BOB, listener: BOB, from: 'bob' });
+  await restart();
+  assert.equal(await at('term_1'), 'laptop/bob [bbbbbbbb]', 'a send and a restart keep the terminal');
+
+  await poll('laptop', CAROL, 'bob', { listener: BOB, terminal: 'term_1' });
+  assert.equal(await at('term_1'), 'laptop/bob [cccccccc]', 'the terminal follows the process through /clear');
+
+  await poll('desk', ALICE, 'started inside', { terminal: 'term_1' });
+  assert.equal(await at('term_1'), undefined, 'two sessions name the terminal');
+  await leave('desk', ALICE);
+  assert.equal(await at('term_1'), 'laptop/bob [cccccccc]');
+  clock.now += 2 * 60 * 1000;
+  assert.equal(await at('term_1'), undefined);
+
+  await poll('laptop', BOB, 'bob', { terminal: { a: 1 } });
+  assert.equal((await call('nobody', 'terminals/term_1')).status, 401);
+}));
+
 test('a malformed request is refused, and does not disturb the others', () => withHub(async ({ call, poll, names }) => {
   await poll('laptop', BOB, 'bob');
   for (const body of ['', '{', 'null', '[]', JSON.stringify({ session: 12345678, listener: 12345678 }), JSON.stringify({ session: BOB })]) {

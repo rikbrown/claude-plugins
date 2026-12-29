@@ -65,7 +65,7 @@
     {
       "name": "session-mail",
       "source": "./plugins/session-mail",
-      "description": "SendMessage and ListAgents reach your Claude Code sessions on other machines, through a small hub you run.",
+      "description": "SendMessage and ListAgents reach your Claude Code sessions on other machines, through a small hub you run. In Orca, it refuses a shell command that sends Orca mail to such a session.",
       "category": "productivity",
       "keywords": ["sessions", "messages", "multi-machine", "mod"]
     },
