@@ -25,6 +25,7 @@ Pick **user** scope. In sessions that are already open, run `/reload-plugins`.
 | [`permission-triage`](plugins/permission-triage/README.md) | Decides each Bash permission prompt, so no unattended session waits on one: allows an rm inside the worktree or a temp directory, denies the rest, and leaves the privacy check's prompts to the person. |
 | [`agy`](plugins/agy/README.md) | Gemini agent types that run Google's Antigravity CLI (agy) on your machine, with your own sign-in. |
 | [`session-mail`](plugins/session-mail/README.md) | SendMessage and ListAgents reach your Claude Code sessions on other machines, through a small hub you run. |
+| [`session-swap`](plugins/session-swap/README.md) | Keeps session transcripts small: refuses a Write of a large file in the directories you name, and tells Claude to use Edit or the shell. |
 
 These two need a [TeamClaude](https://github.com/rikbrown/teamclaude) proxy. Their code is in that repository, and this
 marketplace installs them from there:
