@@ -134,8 +134,8 @@ This mail still goes through Orca:
   file;
 - each command while the hub or Orca does not answer within 2 seconds, or while the hub is older than 0.2.0.
 
-A dispatched worker that names its coordinator's terminal in `--to`, with no flag of the task, is refused too, because the
-command does not show the task. Orca's own instructions leave `--to` out.
+A dispatched worker that names its coordinator's terminal in `--to`, with no flag of the task, is refused too, because
+the command does not show the task. Orca's own instructions leave `--to` out.
 
 ### Other agents and scripts
 
