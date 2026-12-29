@@ -226,7 +226,7 @@ test('the band counts the acts, and the pane shows the step and a button that fi
     const pane = await paneOf($, surface)
     const keys = (await pane.findAll({ text: /./ })).flatMap(({ key }) => (key?.startsWith('row-') ? [key] : []))
     expect(keys).toEqual(['row-Y2', 'row-Y1'])
-    expect(await pane.find({ text: /holds #12/ })).toBeTruthy()
+    expect(await pane.find({ text: /holds:? #12/i })).toBeTruthy()
     expect(await pane.find({ text: /holds nothing/ })).toBeUndefined()
     if (!(await pane.find({ key: 'answer-Y2' }))) await pane.press({ key: 'row-Y2' })
     expect(await pane.find({ text: act.step })).toBeTruthy()

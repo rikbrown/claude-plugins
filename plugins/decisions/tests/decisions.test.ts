@@ -6,7 +6,7 @@ import {
   apply as applyRequest,
   decisionText,
   listText,
-  normaliseId,
+  parseDecisionId,
   parseRequest,
   prune,
 } from '../hooks/ledger'
@@ -109,8 +109,8 @@ test('prune drops old closed decisions and restarts the IDs when the ledger empt
 test('list text names the options and the recommendation of an open decision', async () => {
   const { touched } = applied(EMPTY_LEDGER, raise(['One']))
   expect(decisionText(touched[0]!)).toBe('D1 [open] One\nStop (d) Over budget: One costs more than the run has.\nWhy One matters.\n\nHolds: nothing\n- D1a: Yes\n- D1b: No\nRecommendation: D1a (Yes)')
-  expect(normaliseId(' d12 ')).toBe('D12')
-  expect(normaliseId('D1a')).toBe(null)
+  expect(parseDecisionId(' d12 ')).toBe('D12')
+  expect(parseDecisionId('D1a')).toBe(null)
 })
 
 // D1–D8 ruled with rulings `a1`–`a8`, D9 open.

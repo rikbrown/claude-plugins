@@ -7,9 +7,9 @@ import {
   isStop,
   isUrl,
   ROUTING,
-  normaliseLineId,
   parseId,
   parseLine,
+  parseLineId,
   plural,
   recordHolds,
   refsOf,
@@ -29,7 +29,7 @@ import type {
   Stop,
   StopEvent,
 } from '../types'
-import { normaliseActId } from './acts'
+import { parseActId } from './acts'
 import type { ActRequest } from './acts'
 import { cardText } from './cardText'
 import { CLOSED_TTL_MS } from './constants'
@@ -70,8 +70,7 @@ const LATEST_CLOSED = 5
 const CLOSED_PAGE = 20
 const LIMIT_MAX = 100
 
-// The letter can be missing: `3` is D3.
-export const normaliseId = (raw: string) => parseId('D', raw.replace(/^\s*(?=\d)/, 'D'))
+export const parseDecisionId = parseId('D', true)
 
 const idNumber = (id: string) => Number(id.slice(1))
 
@@ -125,7 +124,7 @@ export function parseRequest(input: Record<string, unknown>): Request | { error:
 function parseList({ ids, before, limit }: Record<string, unknown>, epic: string | null): Request | { error: string } {
   if (ids !== undefined) {
     const normalised = Array.isArray(ids)
-      ? ids.map(id => (typeof id === 'string' ? (normaliseId(id) ?? normaliseLineId(id) ?? normaliseActId(id)) : null))
+      ? ids.map(id => parseDecisionId(id) ?? parseLineId(id) ?? parseActId(id))
       : []
     if (normalised.length === 0 || normalised.includes(null)) {
       return { error: 'ids must be a non-empty array of IDs, such as ["D3"], ["L14"] or ["Y3"].' }
@@ -134,7 +133,7 @@ function parseList({ ids, before, limit }: Record<string, unknown>, epic: string
 
     return { action: 'list', query: { ids: normalised as string[], before: null, limit: 0, epic } }
   }
-  const beforeId = typeof before === 'string' ? normaliseId(before) : null
+  const beforeId = parseDecisionId(before)
   if (before !== undefined && beforeId === null) return { error: 'before must be an ID, such as D38.' }
   if (limit !== undefined && !(Number.isInteger(limit) && (limit as number) >= 1 && (limit as number) <= LIMIT_MAX)) {
     return { error: `limit must be a whole number from 1 to ${LIMIT_MAX}.` }
@@ -323,9 +322,9 @@ function changeEach(ledger: Ledger, action: Exclude<ChangeAction, 'raise'>, item
   const left: Decision[] = []
   const errors: string[] = []
   for (const item of items) {
-    const line = typeof item.id === 'string' ? normaliseLineId(item.id) : null
-    const act = normaliseActId(item.id)
-    const id = typeof item.id === 'string' ? normaliseId(item.id) : null
+    const line = parseLineId(item.id)
+    const act = parseActId(item.id)
+    const id = parseDecisionId(item.id)
     const index = decisions.findIndex(decision => decision.id === id)
     if (act) errors.push(`${act} is a yours item. Close it with yours-done.`)
     else if (line) errors.push(`${line} is a line of the log. Record what the person said about it with rule.`)
@@ -442,7 +441,7 @@ export function splitRulings(items: Item[], common: Common): { rulings: LineRuli
   const rulings: LineRuling[] = []
   const rest: Item[] = []
   for (const item of items) {
-    const line = typeof item.id === 'string' ? normaliseLineId(item.id) : null
+    const line = parseLineId(item.id)
     const error = line === null ? null : textError('ruling', item.ruling)
     if (line === null) rest.push(item)
     else if (error) return { error: `${line}: ${error} Nothing in this call was recorded.` }

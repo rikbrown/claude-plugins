@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { SHARE_MISSING_EXIT, groupOpen, normaliseLineId, parseLine, refsOf } from '../plugins/decisions/log/contract.ts';
+import { SHARE_MISSING_EXIT, groupOpen, parseLine, parseLineId, refsOf } from '../plugins/decisions/log/contract.ts';
 import { endRun, startRun } from '../plugins/decisions/log/digests.ts';
 import { currentStops, readEpic, stateHash, writeEntries } from '../plugins/decisions/log/store.ts';
 
@@ -605,7 +605,7 @@ test('write answers each entry in order', withRoot(async ({ log }) => {
 test('parseLine keeps only the fields of a line, and a line ID is L and a number', () => {
   const { type: _type, at, session, ...fields } = line();
   assert.deepEqual(parseLine({ ...fields, did: ' Kept it ', colour: 'red' }, { at, session }), line());
-  assert.deepEqual(['l14', ' L014 ', '14', 'D14', 'L1x'].map(normaliseLineId), ['L14', 'L14', null, null, null]);
+  assert.deepEqual(['l14', ' L014 ', '14', 'D14', 'L1x'].map(parseLineId), ['L14', 'L14', null, null, null]);
 });
 
 test('a kept ruling on a line that does not exist is refused', withRoot(async ({ root }) => {

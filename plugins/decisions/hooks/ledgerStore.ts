@@ -6,18 +6,21 @@ import { EMPTY_ACTS, openActs, pruneActs, restoreActs } from './acts'
 import { PANE } from './constants'
 import { EMPTY_LEDGER, isEmpty, prune, restore } from './ledger'
 import { EMPTY_LOOKS, unreadCount } from './looks'
-import { EMPTY_REPLIES } from './replies'
+import { readMessages } from './messageStore'
 
 // One store key a worktree: `ledger:<session root>`.
 export const STORE_PREFIX = 'ledger:'
 // The acts have a key of their own, because a version before 0.6.0 rewrites and deletes the ledger.
 export const ACTS_PREFIX = 'acts:'
 
-// The engine reads an atom only from a const of the file that uses it.
 const ledger = atom({ plugin: 'decisions', key: 'ledger' } as const, EMPTY_LEDGER)
 const acts = atom({ plugin: 'decisions', key: 'acts' } as const, EMPTY_ACTS)
 const looks = atom({ plugin: 'decisions', key: 'looks' } as const, EMPTY_LOOKS)
-const replies = atom({ plugin: 'decisions', key: 'replies' } as const, EMPTY_REPLIES)
+
+// The ledger as the pane shows it: `load` reads the stored one.
+export async function readLedger($: EngineInterface): Promise<Ledger> {
+  return read($, ledger)
+}
 
 export async function storeKey($: EngineInterface, prefix = STORE_PREFIX) {
   return prefix + (await $.session.root())
@@ -30,8 +33,8 @@ async function hasOpen($: EngineInterface) {
 }
 
 async function closeDonePane($: EngineInterface) {
-  const [seen, answers] = await Promise.all([read($, looks), read($, replies)])
-  if (unreadCount(seen) > 0 || answers.items.length > 0) return
+  const [seen, { items }] = await Promise.all([read($, looks), readMessages($)])
+  if (unreadCount(seen) > 0 || items.some(({ state, replies }) => state === 'later' || replies.length > 0)) return
   if ((await $.ui.panes()).some(pane => pane.id === PANE)) await $.ui.close({ id: PANE })
 }
 

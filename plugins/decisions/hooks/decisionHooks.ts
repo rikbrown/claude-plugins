@@ -1,13 +1,13 @@
 import type { On } from 'claude-code'
 
-import { normaliseLineId } from '../log/contract.ts'
-import { normaliseActId } from './acts'
+import { parseLineId } from '../log/contract.ts'
+import { parseActId } from './acts'
 import { answerActs, answerChange, answerList, answerLog } from './decisionActions'
-import { normaliseId, parseRequest } from './ledger'
+import { parseDecisionId, parseRequest } from './ledger'
 import { load } from './ledgerStore'
 import { findLook, readLook } from './lookStore'
-import { findReply, reveal, show, showReply, togglePane } from './navigation'
-import { normaliseReplyId, replyTitle } from './replies'
+import { expand, findMessage, show, showMessage, togglePane } from './navigation'
+import { firstLine, parseMessageId } from './replies'
 
 export const TOOL = 'mcp__decisions__decisions'
 export const COMMAND = 'decisions'
@@ -30,7 +30,7 @@ export function registerDecisionHooks(on: On) {
     const call = { id: e.tool_use_id, mention: isSubagent ? null : e.tool_use_id }
     switch (request.action) {
       case 'list':
-        return answerList($, request.query)
+        return answerList($, request.query, isSubagent)
       case 'log':
         return answerLog($, request, call)
       case 'yours':
@@ -48,25 +48,25 @@ export function registerDecisionHooks(on: On) {
 
       return { text: isOpen ? 'Decisions pane opened.' : 'Decisions pane closed.' }
     }
-    const replyId = normaliseReplyId(arg)
-    if (replyId) {
-      const reply = await findReply($, replyId)
-      if (!reply) return { text: `${replyId} is not among this session's replies.` }
-      await showReply($, reply)
+    const messageId = parseMessageId(arg)
+    if (messageId) {
+      const message = await findMessage($, messageId)
+      if (!message) return { text: `${messageId} is not among this session's latest messages.` }
+      await showMessage($, message)
 
-      return { text: `${reply.id}: ${replyTitle(reply)}` }
+      return { text: `${message.id}: ${firstLine(message.text)}` }
     }
-    const lineId = normaliseLineId(arg)
+    const lineId = parseLineId(arg)
     if (lineId) {
       const look = await findLook($, lineId)
       if (!look) return { text: `${lineId} is not among the unread look lines of this epic.` }
-      const isShown = await reveal($, lineId)
+      const isShown = await expand($, lineId)
       await readLook($, lineId)
 
       return { text: isShown ? look.title : look.text }
     }
-    const id = normaliseActId(arg) ?? normaliseId(arg)
-    if (!id) return { text: `Usage: /${COMMAND} [D3 | L14 | Y3 | R2]` }
+    const id = parseActId(arg) ?? parseDecisionId(arg)
+    if (!id) return { text: `Usage: /${COMMAND} [D3 | L14 | Y3 | M7]` }
     const { ledger, acts } = await load($)
     const act = acts.items.find(candidate => candidate.id === id)
     // The pane lists the open acts only.

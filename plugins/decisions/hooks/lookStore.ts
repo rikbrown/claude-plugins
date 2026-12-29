@@ -3,13 +3,12 @@ import type { EngineInterface } from 'claude-code'
 
 import type { Look } from '../types'
 import { runJson, runLog } from './epicLog'
-import { EMPTY_LEDGER } from './ledger'
+import { readLedger } from './ledgerStore'
 import { EMPTY_LOOKS, isDrained, lookText, markLookRead, mergeLooks } from './looks'
 
 const REFRESH_MS = 60 * 1000
 
 // The engine reads an atom only from a const of the file that uses it.
-const ledger = atom({ plugin: 'decisions', key: 'ledger' } as const, EMPTY_LEDGER)
 const looks = atom({ plugin: 'decisions', key: 'looks' } as const, EMPTY_LOOKS)
 
 // The number of the last refresh that read the log. Two can start in one millisecond.
@@ -20,7 +19,7 @@ function markInLog($: EngineInterface, epic: string, ids: string[]) {
 }
 
 async function refresh($: EngineInterface, isForced: boolean) {
-  const [{ epic }, before, checkedAt] = await Promise.all([read($, ledger), read($, looks), $.clock.now()])
+  const [{ epic }, before, checkedAt] = await Promise.all([readLedger($), read($, looks), $.clock.now()])
   if (epic === null && before.epic === null) return
   if (epic === before.epic && !isForced && Math.abs(checkedAt - before.checkedAt) < REFRESH_MS) return
   latest += 1

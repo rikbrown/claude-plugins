@@ -71,12 +71,12 @@ function memoryStore(on: On, stored: Record<string, unknown>) {
 }
 
 type LooksAnswer = { count: number; lines: Look[] } | Partial<Ran>
-type Options = { answer?: (command: Command) => Answer | Promise<Answer>; stored?: Record<string, unknown>; root?: () => string; hasPane?: boolean; isNarrow?: boolean; looks?: (epic: string) => LooksAnswer | Promise<LooksAnswer> }
+export type HostOptions = { answer?: (command: Command) => Answer | Promise<Answer>; stored?: Record<string, unknown>; root?: () => string; hasPane?: boolean; isNarrow?: boolean; looks?: (epic: string) => LooksAnswer | Promise<LooksAnswer> }
 
 // The engine beneath the plugin. `opened`: each pane that opened. `commands`: each run of `decisions-log`, oldest
 // first. Its answer is the one that `answer` gives, or success. `lookRuns`: the arguments of each `looks` and `read` run,
 // which are not in `commands`: they run beside the calls.
-export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane = true, isNarrow = false, looks }: Options = {}) {
+export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane = true, isNarrow = false, looks }: HostOptions = {}) {
   const commands: Command[] = []
   const lookRuns: string[] = []
   const opened: string[] = []

@@ -83,7 +83,7 @@ test('the band counts the unread look lines of the epic, and a click in the pane
     await band.unmount()
     const id = surface === 'terminal' ? 'L9' : 'L8'
     const pane = await paneOf($, surface)
-    expect(await pane.find({ text: /2 older not shown/ })).toBeTruthy()
+    expect(await pane.find({ text: /2 older look lines not shown/ })).toBeTruthy()
     expect(await pane.find({ text: /builder · 3 hours ago/ })).toBeTruthy()
     expect(await pane.find({ text: /The other way/ })).toBeUndefined()
     await pane.press({ key: `row-${id}` })
@@ -105,7 +105,7 @@ test('no prompt waits for the log, and it is read once a minute, or at once afte
   await start($)
   await clock.advance(0)
   const prompt = async () => {
-    await $.prompt.submit({ text: 'Go on' } as never)
+    await $.prompt.submit({ text: 'Go on', origin: { kind: 'composer' } } as never)
     await clock.advance(0)
   }
   await prompt()
@@ -151,14 +151,14 @@ test('a log that does not answer keeps the lines, and a read mark that it lost i
   await clock.advance(0)
   isMissing = true
   await clock.advance(60_000)
-  await $.prompt.submit({ text: 'Go on' } as never)
+  await $.prompt.submit({ text: 'Go on', origin: { kind: 'composer' } } as never)
   await clock.advance(0)
   const pane = await paneOf($, 'terminal')
   await pane.press({ key: 'row-L8' })
   await clock.advance(0)
   isMissing = false
   await clock.advance(60_000)
-  await $.prompt.submit({ text: 'Go on' } as never)
+  await $.prompt.submit({ text: 'Go on', origin: { kind: 'composer' } } as never)
   await clock.advance(0)
   expect(lookRuns).toEqual([`looks ${EPIC}`, `looks ${EPIC}`, `read ${EPIC} L8`, `looks ${EPIC}`, `read ${EPIC} L8`])
   const band = await bandOf($, 'terminal')
@@ -207,13 +207,13 @@ test('the last line that the pane has loads the older ones, and the pane stays w
   const pane = await paneOf($, 'terminal')
   await pane.press({ key: 'row-L3' })
   await pane.press({ key: 'row-L3' })
-  expect(await pane.find({ text: /2 older to load from the log\./ })).toBeTruthy()
+  expect(await pane.find({ text: /2 older look lines to load from the log\./ })).toBeTruthy()
   await $.tool.call({ tool: TOOL, action: 'rule', items: [{ id: 'D1', ruling: 'Yes' }] })
   expect(closed).toEqual([])
   await clock.advance(0)
   expect(lookRuns).toEqual([`looks ${EPIC}`, `read ${EPIC} L3`, `looks ${EPIC}`])
   expect(await pane.find({ key: 'row-L2' })).toBeTruthy()
-  expect(await pane.find({ text: /1 older not shown/ })).toBeTruthy()
+  expect(await pane.find({ text: /1 older look line not shown/ })).toBeTruthy()
 })
 
 test('a ruling that the log did not take reads no look lines', async ($, on) => {

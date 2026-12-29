@@ -27,7 +27,7 @@ export const CLAUSE_TEST = [
   "Not a stop: a fix that restores what users already had, or an additive database change inside the feature's own schema.",
 ].join('\n')
 
-// The tool description and the refusals give it.
+// The descriptions of both tools and the refusals give it.
 export const ROUTING = [
   'Where each thing goes:',
   '- A choice to which a clause applies: action "raise".',
@@ -90,13 +90,18 @@ export const EPIC_HELP =
 export const isEpic = (value: unknown): value is string => typeof value === 'string' && EPIC.test(value)
 export const isEpicPart = (name: string) => PART.test(name)
 
-export function parseId(prefix: string, raw: unknown): string | null {
-  const digits = typeof raw === 'string' && raw.trim().toUpperCase().startsWith(prefix) ? raw.trim().slice(prefix.length) : ''
+// Reads the IDs of one letter, such as D3. `isBareAllowed`: a number with no letter is one too. A number file of the log
+// has at most 9 digits.
+export function parseId(prefix: string, isBareAllowed = false) {
+  const pattern = new RegExp(`^\\s*${prefix}${isBareAllowed ? '?' : ''}(\\d{1,9})\\s*$`, 'i')
 
-  // A number file of the log has at most 9 digits.
-  return /^\d{1,9}$/.test(digits) ? `${prefix}${Number(digits)}` : null
+  return (raw: unknown): string | null => {
+    const match = typeof raw === 'string' ? pattern.exec(raw) : null
+
+    return match ? `${prefix}${Number(match[1])}` : null
+  }
 }
-export const normaliseLineId = (raw: unknown) => parseId('L', raw)
+export const parseLineId = parseId('L')
 
 // The text form of two facts of a card: a version that does not know the fields shows them too, because they are its text.
 const LIVE = 'LIVE:'
@@ -278,7 +283,7 @@ function parseStop(input: Record<string, unknown>, common: Common): StopEvent | 
 }
 
 function parseRuling({ line, ruling }: Record<string, unknown>, common: Common): LineRuling | { error: string } {
-  const id = typeof line === 'string' ? normaliseLineId(line) : null
+  const id = parseLineId(line)
   if (id === null) return { error: 'line must be an ID, such as L14.' }
   const error = textError('ruling', ruling)
 

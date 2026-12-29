@@ -1,13 +1,13 @@
 import type { EngineInterface } from 'claude-code'
 
-import { isLive, isPullRequest, plural } from '../log/contract.ts'
+import { isLive, isPullRequest } from '../log/contract.ts'
 import type { OpenStop } from '../log/contract.ts'
 import type { Decision } from '../types'
 import { baseName, isGone, keysOf, rootOf, runJson } from './epicLog'
 import type { Flushed } from './epicLog'
 import { decisionRefs } from './ledger'
 import { STORE_PREFIX, readStored, storeKey } from './ledgerStore'
-import { truncate } from './text'
+import { ageText, truncate } from './text'
 
 const SHOWN_MAX = 5
 const SUMMARY_MAX = 80
@@ -61,16 +61,6 @@ const matchesOf = (raised: Decision[], stops: OpenStop[]): Match[] =>
       (left, right) =>
         Number(right.refs.some(isPullRequest)) - Number(left.refs.some(isPullRequest)) || byStay(left.theirs, right.theirs),
     )
-
-const MINUTE_MS = 60 * 1000
-const HOUR_MS = 60 * MINUTE_MS
-const DAY_MS = 24 * HOUR_MS
-
-export function ageText(ms: number): string {
-  if (ms < HOUR_MS) return plural(Math.max(0, Math.floor(ms / MINUTE_MS)), 'minute')
-
-  return ms < 2 * DAY_MS ? plural(Math.floor(ms / HOUR_MS), 'hour') : plural(Math.floor(ms / DAY_MS), 'day')
-}
 
 function matchText(matches: Match[], now: number): string | null {
   if (matches.length === 0) return null

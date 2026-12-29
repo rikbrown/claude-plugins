@@ -1,122 +1,89 @@
-import { atom, update } from 'claude-code'
 import type { EngineInterface, RenderElement } from 'claude-code'
 
 import { isNothing } from '../log/contract.ts'
 import type { Act, Acts, LookList } from '../types'
-import { normaliseActId, openActs, reasonWords } from './acts'
+import { openActs, parseActId, reasonWords } from './acts'
 import type { ActRequest } from './acts'
-import { LIVE_COLOR, MARKS, TITLE_COLOR } from './constants'
+import { LIVE_COLOR, MARKS } from './constants'
+import type { PaneRow } from './decisionViews'
 import { readLook } from './lookStore'
-import { isDrained, lookFacts, unreadCount } from './looks'
-import { jump, toast } from './navigation'
-import { ageText } from './sameWork'
-import { truncate } from './text'
-
-// The engine reads an atom only from a const of the file that uses it.
-const expanded = atom({ plugin: 'decisions', key: 'expanded' } as const, null)
+import { lookFacts, unreadCount } from './looks'
+import { jump } from './navigation'
+import { ageText } from './text'
 
 type Ui = ReturnType<EngineInterface['ui']['resolve']>
-// `shown`: the ID of the row that the pane shows in full.
-type Pane = { shown: string | null; width: number; now: number }
-
-function toggle($: EngineInterface, id: string) {
-  return update($, expanded, current => (current === id ? null : id))
-}
-
-type Row = { id: string; mark: string; title: string; note: string; isRed: boolean; onPress: () => Promise<void> }
-
-// One line for the title and one for its note, then the full text of the row that is open.
-const rowWithDetail = ({ Box, Button, Text }: Ui, { shown, width }: Pane, row: Row, detail: () => RenderElement[]) => {
-  const prefix = `${row.mark} ${row.id}  `
-  const color = row.isRed ? LIVE_COLOR : TITLE_COLOR
-
-  return [
-    <Button key={`row-${row.id}`} plain onPress={row.onPress}>
-      <Text dimColor>{prefix}</Text>
-      <Text bold color={color}>
-        {truncate(row.title.replace(/\s+/g, ' '), width - prefix.length)}
-      </Text>
-    </Button>,
-    ...(row.note ? [<Text dimColor>{truncate(`${' '.repeat(prefix.length)}${row.note}`, width)}</Text>] : []),
-    ...(shown === row.id
-      ? [
-          <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
-            {detail()}
-          </Box>,
-        ]
-      : []),
-  ]
-}
 
 function fillButton($: EngineInterface, { Button }: Ui, id: string, label: string, text: string) {
   return <Button key={`answer-${id}`} label={label} plain onPress={() => void $.prompt.fill({ text, mode: 'insert' })} />
 }
 
-// A line that the person read leaves the list when they close it.
-const shownLooks = ({ lines }: LookList, shown: string | null) => lines.filter(({ id, isRead }) => !isRead || id === shown)
+const detailBox = ({ Box }: Ui, lines: RenderElement[]) => (
+  <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
+    {lines}
+  </Box>
+)
 
-export function lookSection($: EngineInterface, ui: Ui, pane: Pane, list: LookList): RenderElement[] {
+// `shown`: the ID of the row that the pane shows in full. A line that the person read leaves the list when they close it.
+export function lookRows($: EngineInterface, ui: Ui, { epic, lines }: LookList, { shown, now }: { shown: string | null; now: number }): PaneRow[] {
   const { Text } = ui
-  const lines = shownLooks(list, pane.shown)
-  if (lines.length + list.hidden === 0) return []
-  const rows = lines.flatMap(line => {
-    const { id, did, alarm, session, at } = line
-    const row: Row = {
-      id,
-      mark: MARKS.look,
-      title: did,
-      note: `${alarm ? `${alarm} · ` : ''}${session} · ${ageText(pane.now - at)} ago`,
-      isRed: alarm !== undefined,
-      onPress: async () => {
-        await toggle($, id)
-        await readLook($, id)
-      },
-    }
 
-    return rowWithDetail(ui, pane, row, () => [
-      <Text>{did}</Text>,
-      ...lookFacts(line, list.epic).map(([name, value]) => (
-        <Text>
-          <Text dimColor>{name}:</Text> {value}
-        </Text>
-      )),
-      fillButton($, ui, id, `↵ answer ${id}`, `${id}: `),
-    ])
-  })
-  const more = list.hidden > 0 ? [<Text dimColor>{list.hidden} older {isDrained(list) ? 'to load from the log.' : 'not shown until you read these.'}</Text>] : []
+  return lines
+    .filter(({ id, isRead }) => !isRead || id === shown)
+    .map(line => {
+      const { id, did, alarm, session, at } = line
+      const note = `${alarm ? `${alarm} · ` : ''}${session} · ${ageText(now - at)} ago`
 
-  return [<Text dimColor>Look · {unreadCount(list)}</Text>, ...rows, ...more]
+      return {
+        id,
+        mark: MARKS.look,
+        title: did.replace(/\s+/g, ' '),
+        isBright: true,
+        ...(alarm ? { color: LIVE_COLOR } : {}),
+        note,
+        press: async () => {
+          await readLook($, id)
+
+          return null
+        },
+        detail: () =>
+          detailBox(ui, [
+            <Text>{did}</Text>,
+            <Text dimColor>{note}</Text>,
+            ...lookFacts(line, epic).map(([name, value]) => (
+              <Text>
+                <Text dimColor>{name}:</Text> {value}
+              </Text>
+            )),
+            fillButton($, ui, id, `↵ answer ${id}`, `${id}: `),
+          ]),
+      }
+    })
 }
 
-export function yoursSection($: EngineInterface, ui: Ui, pane: Pane, acts: Acts): RenderElement[] {
+export function yoursRows($: EngineInterface, ui: Ui, acts: Acts): PaneRow[] {
   const { Text } = ui
-  const open = openActs(acts)
-  if (open.length === 0) return []
-  const rows = open.flatMap(act => {
+
+  return openActs(acts).map(act => {
     const { id, title, step, holds, only } = act
-    const row: Row = {
+
+    return {
       id,
       mark: MARKS.yours,
       title,
-      note: isNothing(holds) ? '' : `holds ${holds}`,
-      isRed: false,
-      onPress: async () => {
-        await toggle($, id)
-        toast($, await jump($, act, 'latest'))
-      },
+      isBright: true,
+      note: isNothing(holds) ? null : `holds ${holds}`,
+      press: () => jump($, act, 'latest'),
+      detail: () =>
+        detailBox(ui, [
+          <Text>{title}</Text>,
+          <Text bold>{step}</Text>,
+          <Text dimColor>
+            {reasonWords(only)}. Holds: {holds}
+          </Text>,
+          fillButton($, ui, id, `↵ ${id} done`, `${id} done `),
+        ]),
     }
-
-    return rowWithDetail(ui, pane, row, () => [
-      <Text>{title}</Text>,
-      <Text bold>{step}</Text>,
-      <Text dimColor>
-        {reasonWords(only)}. Holds: {holds}
-      </Text>,
-      fillButton($, ui, id, `↵ ${id} done`, `${id} done `),
-    ])
   })
-
-  return [<Text dimColor>Yours · {open.length}</Text>, ...rows]
 }
 
 // The transcript rows of a yours or a yours-done call. An act has no ID here before the call ends, or 7 days after it
@@ -139,7 +106,7 @@ export function actRows({ Box, Text }: Ui, { action, items }: ActRequest, { item
     )
   }
   const closed = ({ id: raw, outcome }: ActRequest['items'][number]) => {
-    const id = normaliseActId(raw) ?? '?'
+    const id = parseActId(raw) ?? '?'
     const act: Act | undefined = acts.find(candidate => candidate.id === id)
     const isDropped = (act?.closed?.outcome ?? outcome) === 'dropped'
 

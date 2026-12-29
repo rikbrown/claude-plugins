@@ -1,22 +1,32 @@
 import { atom, memberOf, read, update } from 'claude-code'
-import type { EngineInterface, On } from 'claude-code'
+import type { EngineInterface, On, PromptOrigin } from 'claude-code'
 
-import type { AutoReplyMark } from '../types'
+import { ROUTING } from '../log/contract.ts'
 import { MARKS, REPLY_COLOR } from './constants'
 import { load } from './ledgerStore'
 import { refreshLooks } from './lookStore'
-import { jumpToNextReply } from './navigation'
+import { changeMessages, readMessages } from './messageStore'
+import { forgetPlace, jumpToNextReply } from './navigation'
 import {
-  EMPTY_REPLIES,
+  RECAP,
   addReply,
-  isHarnessMessage,
+  answersOf,
+  arrive,
+  cueMark,
+  cueText,
+  endTurn,
+  firstLine,
+  laterText,
   markRead,
   messageKey,
   parseReply,
-  promptSummary,
+  recapText,
+  repliedText,
+  resolveTo,
+  setLater,
+  textOf,
   trackRow,
 } from './replies'
-import type { Pending, Row } from './replies'
 import { segments } from './replyText'
 import { truncate } from './text'
 
@@ -31,9 +41,14 @@ const REPLY_TEXT = '#ffffff'
 const REPLY_CODE = '#7fe0ea'
 
 // The engine reads an atom only from a const of the file that uses it.
-const replies = atom({ plugin: 'decisions', key: 'replies' } as const, EMPTY_REPLIES)
 const isNarration = atom({ plugin: 'decisions', key: 'isNarration' } as const, false)
-const autoReply = atom({ plugin: 'decisions', key: 'autoReply' } as const, null)
+const waiting = atom({ plugin: 'decisions', key: 'waiting' } as const, {})
+
+// The kinds of prompt that a person writes: at the terminal, on a phone or the web, in the app that hosts the session,
+// and from Slack. A notification, a schedule, another session and a plugin have other kinds.
+const PERSON_ORIGINS: readonly PromptOrigin['kind'][] = ['composer', 'bridge', 'sdk', 'slack-ping']
+// The text after a reply that leaves the reply on the screen.
+const CLOSING_MAX = 600
 
 type Ui = ReturnType<EngineInterface['ui']['resolve']>
 
@@ -45,11 +60,11 @@ const replyBox = (
   { Box, Text, Markdown }: Ui,
   columns: number | undefined,
   label: string,
-  question: string | null,
+  question: string,
   text: string,
 ) => {
   const width = Math.max(20, (columns ?? 80) - RULE_MARGIN)
-  const header = truncate(`── ${MARKS.reply} ${label}${question ? `  ${question}` : ''} `, width)
+  const header = truncate(`── ${MARKS.reply} ${label}  ${question} `, width)
 
   return (
     <Box flexDirection="column" backgroundColor={REPLY_BACKGROUND}>
@@ -77,68 +92,117 @@ const replyBox = (
   )
 }
 
-export function registerReplyHooks(on: On) {
-  // The main thread's turn, which a reload drops: its text then stays bright and its last text makes no reply.
-  // The text blocks that no tool call follows yet.
-  let pending: Pending[] = []
-  // The question of the person's prompt that started the turn: null for a prompt with no text, undefined for a turn
-  // that a notification started.
-  let personPrompt: string | null | undefined
-  // The reply that ends the last turn when no row follows it: the one at the bottom of the transcript as the person
-  // types. Their next prompt marks only this reply read. A reload drops it, and the reply stays unread.
-  let replyOnScreen: string | null = null
+// What the hooks follow of the main thread. A reload loses it: a text then stays bright, and a reply stays unread.
+type Thread = {
+  pending: string[]
+  // The last row that can be a message of the person: its cue follows it.
+  lastPrompt: { uuid: string; isStarter: boolean } | null
+  // Whether the model's context can miss the messages that have `later`.
+  isRecapDue: boolean
+  lastCall: string | null
+  // The reply at the bottom of the transcript as the person types, and the length of the text below it.
+  bottom: string | null
+  closing: number
+}
+const newThread = (): Thread => ({ pending: [], lastPrompt: null, isRecapDue: true, lastCall: null, bottom: null, closing: 0 })
 
-  // A failed reload keeps the ledger that the pane shows and never stops the prompt.
+async function closeTurn($: EngineInterface, row: string | null) {
+  const { starters, items } = await readMessages($)
+  if (starters.length > 0 || items.some(({ state }) => state === 'open')) await changeMessages($, messages => endTurn(messages, row))
+}
+
+const refuse = (reason: string) => ({ deny: `${reason}\n\n${ROUTING}` })
+
+export function registerReplyHooks(on: On) {
+  let thread = newThread()
+
   on('prompt.submit', async ($, e, next) => {
-    if (!e.isMeta && replyOnScreen !== null) {
-      const id = replyOnScreen
-      replyOnScreen = null
-      await update($, replies, value => markRead(value, id))
+    const context = [...(e.context ?? [])]
+    const isIdle = e.turnId === undefined
+    // A turn that the process did not live to complete left its messages open.
+    if (isIdle) await closeTurn($, null)
+    if (!e.isMeta && PERSON_ORIGINS.includes(e.origin.kind)) {
+      const seen = isIdle && thread.bottom !== null ? [thread.bottom] : []
+      const text = e.text.trim() === '' ? '(an attachment)' : e.text
+      let id = ''
+      await changeMessages($, messages => {
+        id = `M${messages.next}`
+
+        return { ...markRead(messages, seen), next: messages.next + 1 }
+      })
+      await update($, waiting, prompts => ({ ...prompts, [id]: text }))
+      context.push(cueText(id, text))
     }
-    await load($)
+    if (thread.isRecapDue) {
+      const recap = recapText(await readMessages($))
+      if (recap === null) thread.isRecapDue = false
+      else context.push(recap)
+    }
+    // A failed read keeps the ledger that the pane shows.
+    await load($).catch(() => undefined)
     refreshLooks($, false)
 
-    return next(e)
+    return next(context.length === 0 ? e : { ...e, context })
   }).catch(($, e, next) => next(e))
 
   on('session.append', async ($, e, next) => {
     const result = await next(e)
     if (e.agentId !== undefined) return result
-    const content = e.message.content as Row['content']
-    const tracked = trackRow(pending, { uuid: e.uuid, door: e.door, content })
-    pending = tracked.pending
-    if (e.door === 'response') replyOnScreen = null
-    const isPersonPrompt = (e.door === 'prompt' || e.door === 'delivery') && !e.message.isMeta && !isHarnessMessage(content)
-    if (isPersonPrompt) personPrompt = promptSummary(content)
-    for (const uuid of tracked.narration) {
-      await update($, memberOf(isNarration, { requestId: messageKey(uuid) }), () => true)
+    const { door, uuid } = e
+    const { content } = e.message
+    const text = textOf(content)
+
+    if (door === 'prompt' || door === 'command' || door === 'delivery') thread.lastPrompt = { uuid, isStarter: door !== 'delivery' }
+    if (door === 'prompt' || door === 'command' || door === 'delivery' || door === 'compaction') thread.bottom = null
+    if (door === 'compaction') thread.isRecapDue = true
+    // The cue of a message is in the transcript only when the message reached the model.
+    if (door === 'hook-context') {
+      const { lastPrompt } = thread
+      if (text.includes(RECAP)) thread.isRecapDue = false
+      for (const [id, prompt] of Object.entries(await read($, waiting))) {
+        if (!text.includes(cueMark(id))) continue
+        const at = await $.clock.now()
+        await changeMessages($, messages =>
+          arrive(messages, { id, text: prompt, row: lastPrompt?.uuid ?? null, isStarter: lastPrompt?.isStarter ?? true, at }),
+        )
+        await update($, waiting, ({ [id]: _arrived, ...rest }) => rest)
+      }
+    }
+    if (door === 'response') {
+      const call = content.findLast(block => block.type === 'tool_use')
+      if (call) thread.lastCall = String(call.id)
+      thread.closing += text.length
+      if (call || thread.closing > CLOSING_MAX) thread.bottom = null
+    }
+
+    const tracked = trackRow(thread.pending, { uuid, door, content })
+    thread.pending = tracked.pending
+    for (const row of tracked.narration) {
+      await update($, memberOf(isNarration, { requestId: messageKey(row) }), () => true)
     }
 
     return result
   }).catch(($, e, next) => next(e))
 
-  // The last text of a turn that the person's prompt started is the answer to it: it becomes a reply.
   on('turn.complete', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
     refreshLooks($, false)
-    const last = pending.at(-1)
-    const question = personPrompt
-    pending = []
-    personPrompt = undefined
-    if (last && question !== undefined && e.reason === 'answer') {
-      const now = await $.clock.now()
-      let mark: AutoReplyMark | null = null
-      await update($, replies, value => {
-        const added = addReply(value, { question, text: last.text }, last.uuid, now)
-        mark = { id: added.reply.id, question }
-
-        return added.replies
-      })
-      await update($, memberOf(autoReply, { requestId: messageKey(last.uuid) }), () => mark)
-      replyOnScreen = (mark as AutoReplyMark | null)?.id ?? null
-    }
+    const last = thread.pending.at(-1) ?? null
+    thread.pending = []
+    await closeTurn($, last)
 
     return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // A resume, `/clear`, a fork or a rewind goes on with another conversation in the same process.
+  on('session.load', async ($, e, next) => {
+    const loaded = await next(e)
+    if (loaded.skip !== undefined) return loaded
+    thread = newThread()
+    await update($, waiting, () => ({}))
+    await forgetPlace($)
+
+    return loaded
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: REPLY_TOOL }, async ($, e) => {
@@ -146,17 +210,24 @@ export function registerReplyHooks(on: On) {
       return { deny: 'Only the session that the person talks to replies to them. Put the answer in your report.' }
     }
     const input = parseReply(e as unknown as Record<string, unknown>)
-    if ('error' in input) return { deny: input.error }
-    const now = await $.clock.now()
-    let id = ''
-    await update($, replies, value => {
-      const added = addReply(value, input, e.tool_use_id, now)
-      id = added.reply.id
+    if ('error' in input) return refuse(input.error)
+    const targets = resolveTo(await readMessages($), input.to)
+    if ('error' in targets) return refuse(targets.error)
+    const ids = targets.map(({ id }) => id)
+    const mention = e.tool_use_id
+    if ('later' in input) {
+      await changeMessages($, messages => setLater(messages, ids, input.later, mention))
 
-      return added.replies
-    })
+      return { result: laterText(targets) }
+    }
+    const at = await $.clock.now()
+    await changeMessages($, messages => addReply(messages, ids, input.text, mention, at))
+    if (thread.lastCall === mention) {
+      thread.bottom = mention
+      thread.closing = 0
+    }
 
-    return { result: `Shown to the person as ${id}. Do not repeat it. Continue the work.` }
+    return { result: repliedText(targets) }
   }).catch(() => ({ deny: 'reply: the answer could not be recorded. Write it as prose.' }))
 
   // No text: an output line could add a row and scroll the transcript away from the reply.
@@ -170,8 +241,8 @@ export function registerReplyHooks(on: On) {
   // reply is unread; absent while the session has no reply.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     const engineLine = await next(e)
-    const items = (await read($, replies)).items
-    if (items.length === 0) return engineLine
+    const answers = answersOf(await readMessages($))
+    if (answers.length === 0) return engineLine
     const { Box, Button, Text } = $.ui.resolve(e)
     const label = ` ${MARKS.reply} ctrl+x r`
 
@@ -179,28 +250,35 @@ export function registerReplyHooks(on: On) {
       <Box flexDirection="row">
         {engineLine}
         <Button key="next-reply" action={BORROWED_ACTION} plain onPress={() => void jumpToNextReply($)}>
-          {items.some(reply => !reply.isRead) ? <Text color={REPLY_COLOR}>{label}</Text> : <Text dimColor>{label}</Text>}
+          {answers.some(answer => !answer.isRead) ? <Text color={REPLY_COLOR}>{label}</Text> : <Text dimColor>{label}</Text>}
         </Button>
       </Box>
     )
   })
 
+  // Draws only what is recorded: a call that is refused, or that still runs, keeps the engine's own row.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.props.tool !== REPLY_TOOL || e.props.isErrored) return next(e)
-    const input = parseReply((e.props.input ?? {}) as Record<string, unknown>)
-    if ('error' in input) return next(e)
-    const reply = (await read($, replies)).items.find(candidate => candidate.mention === e.props.tool_use_id)
+    const mention = e.props.tool_use_id
+    const messages = await readMessages($)
+    const answer = answersOf(messages).find(candidate => candidate.mention === mention)
+    if (answer) {
+      const question = messages.items.find(({ id }) => id === answer.ids[0])
 
-    return replyBox($.ui.resolve(e), e.viewport?.columns, reply?.id ?? 'Reply', input.question, input.text)
+      return replyBox($.ui.resolve(e), e.viewport?.columns, answer.ids.join(' '), firstLine(question?.text ?? ''), answer.text)
+    }
+    const later = messages.items.filter(({ laterCalls }) => laterCalls.includes(mention))
+    if (later.length === 0) return next(e)
+    const { Text } = $.ui.resolve(e)
+    const { later: line } = e.props.input as { later: string }
+
+    return <Text dimColor>{[MARKS.later, ...later.map(({ id }) => id), `later: ${line.trim()}`].join(' ')}</Text>
   })
 
   // Text that a tool call followed in the same turn: drawn dim, so that replies and the text that ends a turn stand out.
-  // The last text of a turn that the person's prompt started: drawn as a reply.
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     if (e.props.isSummary) return next(e)
-    const key = { requestId: messageKey(e.requestId) }
-    const [mark, isDim] = await Promise.all([read($, memberOf(autoReply, key)), read($, memberOf(isNarration, key))])
-    if (mark) return replyBox($.ui.resolve(e), e.viewport?.columns, mark.id, mark.question, e.props.text)
+    const isDim = await read($, memberOf(isNarration, { requestId: messageKey(e.requestId) }))
     if (!isDim) return next(e)
     const { Box, Text, Markdown } = $.ui.resolve(e)
 

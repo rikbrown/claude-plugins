@@ -23,7 +23,9 @@ import {
 import type { ChangeRequest, ListQuery, LogEntry, LogRequest } from './ledger'
 import { change, changeActs, load, storeKey } from './ledgerStore'
 import { refreshLooks } from './lookStore'
+import { readMessages } from './messageStore'
 import { openPane } from './navigation'
+import { messagesText } from './replies'
 import { liveText, raisedTexts } from './sameWork'
 
 type Answer = { result: string } | { deny: string }
@@ -56,12 +58,14 @@ async function send($: EngineInterface, call: Call, entries: LogEntry[], raised:
   return { ...written, isRefused }
 }
 
-export async function answerList($: EngineInterface, { epic: named, ...query }: ListQuery): Promise<Answer> {
+export async function answerList($: EngineInterface, { epic: named, ...query }: ListQuery, isSubagent: boolean): Promise<Answer> {
   const { ledger, acts } = await load($)
   if (query.ids === null) {
-    const open = query.before === null ? actsText(acts, null) : null
+    const isFirstPage = query.before === null
+    const yours = isFirstPage ? actsText(acts, null) : null
+    const messages = isFirstPage && !isSubagent ? messagesText(await readMessages($)) : null
 
-    return { result: [listText(ledger, query), open].filter(Boolean).join('\n\n') }
+    return { result: [listText(ledger, query), yours, messages].filter(Boolean).join('\n\n') }
   }
   const [decisions, lines, yours] = ['D', 'L', 'Y'].map(prefix => query.ids!.filter(id => id.startsWith(prefix))) as [string[], string[], string[]]
   const epic = named ?? ledger.epic

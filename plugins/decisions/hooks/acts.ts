@@ -38,7 +38,7 @@ export const STEP_FORMS = ACT_REASONS.map(only => `${only}: ${REASONS[only].step
 const isReason = (value: unknown): value is ActReason => (ACT_REASONS as readonly unknown[]).includes(value)
 const isOutcome = (value: unknown): value is ActOutcome => (ACT_OUTCOMES as readonly unknown[]).includes(value)
 
-export const normaliseActId = (raw: unknown) => parseId('Y', raw)
+export const parseActId = parseId('Y')
 const numberOf = (id: string) => Number(id.slice(1))
 
 export function restoreActs(stored: unknown): Acts {
@@ -129,7 +129,7 @@ function closeActs(acts: Acts, items: ActRequest['items'], now: number): Applied
   const outcomes = new Map<string, ActOutcome>()
   const isAnswer = items.some(({ id: _id, outcome: _outcome, ...rest }) => Object.keys(rest).length > 0)
   for (const { id: raw, outcome, ...rest } of items) {
-    const id = normaliseActId(raw)
+    const id = parseActId(raw)
     if (id === null) errors.push('yours-done needs the id of each item, such as Y3.')
     else if (numberOf(id) < 1 || numberOf(id) >= acts.next) errors.push(`${id} is not a yours item of this worktree. Use list to see them.`)
     else if (!isOutcome(outcome)) errors.push(`${id}: outcome must be did or dropped.`)
