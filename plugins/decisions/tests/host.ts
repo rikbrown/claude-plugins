@@ -90,7 +90,7 @@ export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane =
     if (!hasPane) return { deny: 'No pane.' }
     opened.push(e.id)
 
-    return { value: { isPlaced: !isNarrow } }
+    return { value: isNarrow ? { isPlaced: false, reason: 'narrow' } : { isPlaced: true } }
   })
   on('process.run', async (_$, e) => {
     const [, name, , epic, ...ids] = e.argv
