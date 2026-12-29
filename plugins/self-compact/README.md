@@ -49,6 +49,9 @@ compaction starts ahead of any prompt waiting in the queue. If you stop the turn
 A prompt that waits at turn end can still start first. Then `$.session.compact` fails because a turn runs, and the mod
 runs `/compact` with the same instructions. The engine runs that command when the turn ends. The mod tries it once.
 
+When another mod calls the tool with `$.tool.call` while no turn runs, no turn end would follow. The compaction then
+starts at once, and the tool answers "Compaction started.". [session-swap](../session-swap/README.md) uses this.
+
 ### Resume delivery
 
 The mod does not place a resume prompt in the queue while the compaction runs. The engine starts no prompt, typed or

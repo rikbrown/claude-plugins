@@ -72,9 +72,9 @@
     {
       "name": "session-swap",
       "source": "./plugins/session-swap",
-      "description": "Keeps session transcripts small: refuses Write and NotebookEdit on large files in the directories you name, and tells Claude to use Edit or the shell.",
+      "description": "A command that compacts a long session and starts it again in a new process in the same Orca tab, with a small transcript, and a guard that refuses a Write of a large file in the directories you name.",
       "category": "productivity",
-      "keywords": ["transcript", "memory", "sessions", "write", "mod"]
+      "keywords": ["transcript", "memory", "sessions", "write", "restart", "orca", "mod"]
     },
     {
       "name": "rikclaude-agents",
