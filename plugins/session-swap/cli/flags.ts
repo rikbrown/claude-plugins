@@ -2,7 +2,7 @@ import { basename } from 'node:path'
 
 const DROPPED_WITH_VALUE = ['--session-id', '--name', '-n', '--model', '--effort', '--permission-mode']
 const DROPPED_WITH_OPTIONAL_VALUE = ['--resume', '-r', '--from-pr', '--worktree', '-w', '--teleport']
-const DROPPED = ['--continue', '-c', '--fork-session', '--tmux']
+const DROPPED = ['--continue', '-c', '--fork-session']
 const BYPASS = ['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions']
 const KEPT_WITH_VALUE = [
   '--agent',
@@ -65,7 +65,7 @@ const RULES = new Map<string, Rule>(
   ).flatMap(([flags, isKept, values]) => flags.map(flag => [flag, { isKept, values }] as const)),
 )
 
-export type StartFlags = { kept: string[]; model?: string; effort?: string; hasBypass: boolean; unknown: string[] }
+export type StartFlags = { kept: string[]; model?: string; effort?: string; permissionMode?: string; hasBypass: boolean; unknown: string[] }
 
 const isFlag = (value: string | undefined) => value !== undefined && value.startsWith('-') && value !== '-'
 
@@ -94,10 +94,18 @@ export function readStartFlags(args: readonly string[]): StartFlags {
     if (BYPASS.includes(name)) flags.hasBypass = true
     if (name === '--model') flags.model = values[0]
     if (name === '--effort') flags.effort = values[0]
+    if (name === '--permission-mode') flags.permissionMode = values[0]
+    if (name === '--dangerously-skip-permissions') flags.permissionMode = 'bypassPermissions'
     if (rule.isKept) flags.kept.push(...(equals === -1 ? [name, ...values] : [arg]))
   }
   return flags
 }
+
+// Inline JSON, as in --settings or --mcp-config, can hold a secret.
+export const hideJson = (flags: StartFlags): StartFlags => ({
+  ...flags,
+  kept: flags.kept.map(value => value.replace(/^(--[\w-]+=)?\s*[[{].*$/s, '$1<JSON>')),
+})
 
 export function quote(value: string) {
   if (/^[\w@%+:,./-][\w@%+=:,./-]*$/.test(value)) return value
@@ -122,7 +130,8 @@ export type Start = {
 }
 
 export function startCommand(start: Start, { isFork }: { isFork: boolean }) {
-  const { cwd, program, flags, name, sessionId, permissionMode } = start
+  const { cwd, program, flags, name, sessionId } = start
+  const permissionMode = start.permissionMode ?? flags.permissionMode
   const model = start.model ?? flags.model
   const effort = start.effort ?? flags.effort
   const args = [

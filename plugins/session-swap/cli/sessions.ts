@@ -65,6 +65,9 @@ const readRows = (lines: readonly string[], type: string): Row[] =>
 
 export const lastPermissionMode = (lines: readonly string[]) => readRows(lines, 'permission-mode').at(-1)?.permissionMode
 
+export const hasReplyBetween = (lines: readonly string[], from = 0, to: number) =>
+  readRows(lines, 'assistant').some(({ timestamp }) => timestamp !== undefined && Date.parse(timestamp) >= from && Date.parse(timestamp) < to)
+
 export function queuedPrompts(lines: readonly string[], startedAt = 0) {
   const queue: string[] = []
   for (const { operation, content, timestamp } of readRows(lines, 'queue-operation')) {
@@ -73,7 +76,7 @@ export function queuedPrompts(lines: readonly string[], startedAt = 0) {
     if (operation === 'enqueue') queue.push(text)
     else if (operation === 'dequeue') queue.shift()
     else if (operation === 'popAll') queue.length = 0
-    else if (operation === 'remove') queue.splice(Math.max(0, queue.indexOf(text)), 1)
+    else if (operation === 'remove' && queue.includes(text)) queue.splice(queue.indexOf(text), 1)
   }
   return queue
 }

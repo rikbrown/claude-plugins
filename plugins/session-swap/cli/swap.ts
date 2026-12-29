@@ -1,18 +1,20 @@
-import { stat, writeFile, rm } from 'node:fs/promises'
+import { readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-import type { Inspection, Restored, Saved } from '../hooks/contract.ts'
-import { listBlockers } from './blockers.ts'
-import { isScriptRunner, readStartFlags, startCommand } from './flags.ts'
+import { heldFile } from '../hooks/contract.ts'
+import type { Held, Inspection, Restored, Saved } from '../hooks/contract.ts'
+import { listBlockers, matchShells } from './blockers.ts'
+import { hideJson, isScriptRunner, quote, readStartFlags, startCommand } from './flags.ts'
 import type { StartFlags } from './flags.ts'
-import { checkMail } from './mailCheck.ts'
+import { checkMail, whyNoMail } from './mailCheck.ts'
+import type { MailCheck } from './mailCheck.ts'
 import { ask, mailbox } from './mailbox.ts'
 import type { Address } from './mailbox.ts'
 import { findTerminal, typeLine } from './orca.ts'
-import { childrenOf, hasTerminal, isEditingLine, isShell, listProcesses, readArguments } from './processes.ts'
+import { childrenOf, hasTerminal, isAncestor, isEditingLine, isInteractiveShell, listProcesses, readArguments } from './processes.ts'
 import type { Process } from './processes.ts'
-import { isResumableFrom, lastPermissionMode, listSessions, queuedPrompts, readTail } from './sessions.ts'
+import { hasReplyBetween, isResumableFrom, lastPermissionMode, listSessions, queuedPrompts, readTail } from './sessions.ts'
 import type { RunningSession } from './sessions.ts'
 import { readUntil } from './wait.ts'
 
@@ -20,82 +22,106 @@ const MINUTE = 60_000
 const COMPACTION_START_MS = 60_000
 const COMPACTION_MS = 20 * MINUTE
 const IDLE_MS = 30 * MINUTE
-const EXIT_MS = 30_000
-const SHELL_READY_MS = 20_000
+const EXIT_MS = 2 * MINUTE
+const SHELL_READY_MS = MINUTE
+const SHORTEST_START_MS = 5000
 const START_MS = 2 * MINUTE
 const ANSWER_MS = 90_000
+const MULTIPLEXERS = ['TMUX', 'STY', 'ZELLIJ']
 
 // Nothing changed: the session still runs in its old process.
 export class Refusal extends Error {}
 
+// The old process ended, or got its signal, and no session is known to run in its place.
+export class Stopped extends Error {}
+
 export type SwapOptions = { instructions?: string; prompt?: string }
 
-export type Plan = {
+// What can change while the session compacts.
+type Target = {
   session: RunningSession
-  process: Process
-  shell: Process
   terminal: string
   program: string
   flags: StartFlags
   inspection: Inspection
-  transcriptBytes: number
+  saved: Saved
+  mode: string | undefined
 }
+
+export type Plan = { process: Process; shell: Process; transcriptBytes: number; target: Target }
 
 const say = (text: string) => console.log(text)
 export const megabytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`
 export const labelOf = ({ name, sessionId }: RunningSession) => (name === undefined ? sessionId : `"${name}" (${sessionId})`)
 const count = (number: number, noun: string) => `${number} ${noun}${number === 1 ? '' : 's'}`
 
-async function readActivity(session: RunningSession, inspection: Inspection) {
+async function readActivity(session: RunningSession, inspection: Inspection, { isOwnTurn = false } = {}) {
   const [processes, lines] = await Promise.all([listProcesses(), readTail(inspection.transcriptPath).catch(() => [])])
-  const shells = childrenOf(processes, session.pid).filter(child => child.command.includes('shell-snapshots')).length
-  return listBlockers({ ...inspection, shells, queue: queuedPrompts(lines, session.startedAt) })
+  const shells = await Promise.all(
+    childrenOf(processes, session.pid)
+      .filter(({ pid, command }) => command.includes('shell-snapshots') && !isAncestor(processes, pid, process.pid))
+      .map(({ pid }) => readArguments(pid).then(args => args.join(' '), () => undefined)),
+  )
+  const { running, others } = matchShells(inspection.saved.monitors, shells.filter(shell => shell !== undefined))
+  const { blindSince } = inspection
+  const blockers = listBlockers({
+    ...inspection,
+    ...(isOwnTurn ? { status: 'idle' } : {}),
+    shells: others,
+    queue: queuedPrompts(lines, session.startedAt),
+    isBlind: !isOwnTurn && blindSince !== undefined && hasReplyBetween(lines, session.startedAt, blindSince),
+  })
+  return { blockers, saved: { ...inspection.saved, monitors: running }, mode: lastPermissionMode(lines) ?? inspection.permissionMode }
 }
 
 const refuse = (session: RunningSession, reasons: readonly string[]): never => {
   throw new Refusal([`The session ${labelOf(session)} cannot be swapped now.`, ...reasons.map(reason => `  - ${reason}`)].join('\n'))
 }
 
+const locate = async ({ paneKey }: Inspection) => (paneKey === undefined ? undefined : findTerminal(paneKey))
+
+const placeProblems = (session: RunningSession, inspection: Inspection, terminal: string | undefined) => [
+  ...(terminal === undefined ? ['Its terminal is not an open tab of Orca on this machine.'] : []),
+  ...(isResumableFrom(session.cwd, inspection.transcriptPath)
+    ? []
+    : ['Its working directory is not the one it started in, so --resume does not find it.']),
+]
+
 export async function makePlan(session: RunningSession, { isOwnTurn }: { isOwnTurn: boolean }): Promise<Plan> {
   const processes = await listProcesses()
   const process = processes.get(session.pid)
   if (process === undefined) throw new Refusal(`The process ${session.pid} of the session does not run.`)
   const shell = processes.get(process.parent)
-  if (!hasTerminal(process) || shell === undefined || !isShell(shell) || shell.tty !== process.tty) {
-    refuse(session, ['It was not started from a shell in a terminal, so no shell is left to start it again.'])
+  const isTabShell = shell !== undefined && shell.tty === process.tty && isInteractiveShell(await readArguments(shell.pid).catch(() => []))
+  if (!hasTerminal(process) || !isTabShell) {
+    refuse(session, ['It was not started from the prompt of zsh or bash, so no prompt is left to start it again.'])
   }
   const inspection = await ask(session, 'inspect')
   const [program = '', ...args] = await readArguments(session.pid)
   const flags = readStartFlags(args)
-  const terminal = inspection.paneKey === undefined ? undefined : await findTerminal(inspection.paneKey)
-  const activity = isOwnTurn ? [] : await readActivity(session, inspection)
+  const [terminal, { blockers, saved, mode }] = await Promise.all([locate(inspection), readActivity(session, inspection, { isOwnTurn })])
+  const multiplexer = MULTIPLEXERS.find(name => inspection.environmentNames.includes(name))
   const reasons = [
-    ...activity,
-    ...(terminal === undefined ? ['Its terminal is not an open tab of Orca on this machine.'] : []),
+    ...blockers,
+    ...placeProblems(session, inspection, terminal),
+    ...(multiplexer === undefined ? [] : [`It runs in a terminal multiplexer (${multiplexer} is set), so its tab can show something else.`]),
     ...(isScriptRunner(program) ? [`It runs under ${program}, not as the claude program.`] : []),
     ...(flags.unknown.length > 0 ? [`It was started with a flag that session-swap does not know: ${flags.unknown.join(', ')}.`] : []),
-    ...(isResumableFrom(session.cwd, inspection.transcriptPath)
-      ? []
-      : ['Its working directory is not the one it started in, so --resume does not find it.']),
   ]
   const transcript = await stat(inspection.transcriptPath).catch(() => undefined)
   if (transcript === undefined) reasons.push('It has no transcript yet, so there is nothing to compact.')
   if (reasons.length > 0) refuse(session, reasons)
   return {
-    session,
     process,
     shell: shell!,
-    terminal: terminal!,
-    program,
-    flags,
-    inspection,
     transcriptBytes: transcript!.size,
+    target: { session, terminal: terminal!, program, flags, inspection, saved, mode },
   }
 }
 
-const commandOf = ({ session, program, flags }: Plan, { model, effort }: Inspection, permissionMode: string | undefined, isFork: boolean) =>
+const commandOf = ({ session, program, flags, inspection: { model, effort }, mode }: Target, { isFork }: { isFork: boolean }) =>
   startCommand(
-    { cwd: session.cwd, program, flags, model, effort, permissionMode, name: session.name, sessionId: session.sessionId },
+    { cwd: session.cwd, program, flags, model, effort, permissionMode: mode, name: session.name, sessionId: session.sessionId },
     { isFork },
   )
 
@@ -106,16 +132,15 @@ function describeSaved({ schedules, monitors }: Saved) {
   ]
 }
 
-export async function printPlan(plan: Plan) {
-  const { session, process, inspection, transcriptBytes } = plan
-  const mode = lastPermissionMode(await readTail(inspection.transcriptPath))
-  const { schedules, monitors } = inspection.saved
+export function printPlan(plan: Plan) {
+  const { process, transcriptBytes, target } = plan
+  const { session, saved } = target
   say(`Plan for the session ${labelOf(session)}, process ${session.pid} on ${process.tty}:`)
   say(`  1. Compact it with self-compact. Transcript ${megabytes(transcriptBytes)}, memory ${megabytes(process.rssKb * 1024)}.`)
-  say(`  2. Save ${count(schedules.length, 'scheduled prompt')} and ${count(monitors.length, 'monitor')}.`)
-  for (const line of describeSaved(inspection.saved)) say(line)
+  say(`  2. Save ${count(saved.schedules.length, 'scheduled prompt')} and ${count(saved.monitors.length, 'monitor')}.`)
+  for (const line of describeSaved(saved)) say(line)
   say(`  3. End process ${session.pid}, and type this in the same tab:`)
-  say(`     ${commandOf(plan, inspection, mode, true)}`)
+  say(`     ${commandOf({ ...target, flags: hideJson(target.flags) }, { isFork: true })}`)
   say('     If the new session does not start, type the same without --fork-session.')
   say('  4. Set the scheduled prompts and monitors again, and check the new session and its mail.')
   say('Dry run: nothing changed.')
@@ -142,51 +167,48 @@ async function compact(session: RunningSession, instructions: string | undefined
   if (outcome !== 'done') refuse(session, [`The compaction ${outcome === undefined ? 'did not end in 20 minutes' : 'failed'}.`])
 }
 
-const isAlive = async (pid: number) => (await listProcesses()).has(pid)
-
-async function endProcess(session: RunningSession) {
-  process.kill(session.pid, 'SIGTERM')
-  const ended = await readUntil(EXIT_MS, 200, async () => ((await isAlive(session.pid)) ? undefined : true))
-  if (ended) return
-  await ask(session, 'unseal').catch(() => undefined)
-  throw new Refusal(`The process ${session.pid} did not end in 30 seconds after SIGTERM. The session still runs in it.`)
+function sendTerm(pid: number) {
+  try {
+    process.kill(pid, 'SIGTERM')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+  }
 }
 
 const isForeground = ({ state }: Process) => state.includes('+')
 
-async function typeInShell({ shell, terminal }: Plan, command: string) {
-  await readUntil(SHELL_READY_MS, 200, async () => {
-    const now = (await listProcesses()).get(shell.pid)
-    return now !== undefined && isForeground(now) && (await isEditingLine(shell.tty)) ? true : undefined
-  })
+const isAtPrompt = async (processes: Map<number, Process>, { pid, tty }: Process) => {
+  const shell = processes.get(pid)
+  return shell !== undefined && isForeground(shell) && (await isEditingLine(tty))
+}
+
+async function typeInShell(shell: Process, terminal: string, command: string) {
+  const isReady = await readUntil(SHELL_READY_MS, 200, async () => ((await isAtPrompt(await listProcesses(), shell)) ? true : undefined))
+  if (!isReady) throw new Error('The shell of the tab showed no prompt in a minute, so nothing was typed.')
   await sleep(300)
   await typeLine(terminal, command)
 }
 
 type Started = { session: RunningSession; inspection?: Inspection }
 
-async function start(plan: Plan, command: string): Promise<Started | undefined> {
-  const { shell } = plan
-  await typeInShell(plan, command)
+async function start({ shell, target }: Plan, { isFork }: { isFork: boolean }): Promise<Started | undefined> {
+  const pidsBefore = new Set((await listSessions(await listProcesses())).map(({ pid }) => pid))
+  await typeInShell(shell, target.terminal, commandOf(target, { isFork }))
   const typedAt = Date.now()
-  let hasRun = false
   let session: RunningSession | undefined
-  const outcome = await readUntil(START_MS, 400, async () => {
+  await readUntil(START_MS, 400, async () => {
     const processes = await listProcesses()
-    const children = childrenOf(processes, shell.pid).filter(child => child.tty === shell.tty && isForeground(child))
-    if (children.length > 0) hasRun = true
-    // The shell has the terminal again, so the command ended. One that ends between two looks is found by the time.
-    else if (hasRun || Date.now() - typedAt > 15_000) return 'ended'
-    session = (await listSessions(processes)).find(({ pid }) => processes.get(pid)?.tty === shell.tty)
-    return session === undefined ? undefined : 'started'
+    session = (await listSessions(processes)).find(({ pid }) => !pidsBefore.has(pid) && processes.get(pid)?.tty === shell.tty)
+    if (session !== undefined) return true
+    return Date.now() - typedAt > SHORTEST_START_MS && (await isAtPrompt(processes, shell)) ? true : undefined
   })
-  if (outcome !== 'started') {
+  if (session === undefined) {
     for (const child of childrenOf(await listProcesses(), shell.pid)) {
-      if (child.tty === shell.tty && isForeground(child)) process.kill(child.pid, 'SIGTERM')
+      if (child.tty === shell.tty && isForeground(child)) sendTerm(child.pid)
     }
     return undefined
   }
-  const { pid } = session!
+  const { pid } = session
   let inspection: Inspection | undefined
   await readUntil(ANSWER_MS, 1000, async () => {
     const processes = await listProcesses()
@@ -195,7 +217,18 @@ async function start(plan: Plan, command: string): Promise<Started | undefined> 
     inspection = await ask(session!, 'inspect', { timeoutMs: 10_000 }).catch(() => undefined)
     return inspection === undefined ? undefined : true
   })
-  return (await isAlive(pid)) ? { session: session!, inspection } : undefined
+  return (await listProcesses()).has(pid) ? { session, inspection } : undefined
+}
+
+// Reads again what can have changed during the compaction. The session is sealed.
+async function readTarget({ target }: Plan, inspection: Inspection): Promise<Target> {
+  const { pid, sessionId } = target.session
+  const session = (await listSessions(await listProcesses())).find(found => found.pid === pid && found.sessionId === sessionId)
+  if (session === undefined) throw new Refusal(`The process ${pid} does not run the session ${sessionId} any more.`)
+  const [terminal, { blockers, saved, mode }] = await Promise.all([locate(inspection), readActivity(session, inspection)])
+  const reasons = [...blockers, ...placeProblems(session, inspection, terminal)]
+  if (reasons.length > 0) refuse(session, ['It was compacted, and then something changed:', ...reasons])
+  return { ...target, session, terminal: terminal!, inspection, saved, mode }
 }
 
 const isDifferent = (before: string | undefined, after: string | undefined) => before !== undefined && before !== after
@@ -207,71 +240,110 @@ function describeRestored({ schedules, monitors }: Saved, restored: Restored) {
 
 // Gives the number of problems that the person must look at.
 export async function swap(plan: Plan, { instructions, prompt }: SwapOptions): Promise<number> {
-  const { session } = plan
+  const { session } = plan.target
   say(`Compacting ${labelOf(session)}. Transcript ${megabytes(plan.transcriptBytes)}, memory ${megabytes(plan.process.rssKb * 1024)}.`)
   await compact(session, instructions)
   await waitForTurnEnd(session)
+  const noMail = await whyNoMail(session)
 
-  const inspection = await ask(session, 'seal').catch((error: Error) => refuse(session, [error.message]))
-  const blockers = await readActivity(session, inspection)
-  if (blockers.length > 0) {
-    await ask(session, 'unseal')
-    refuse(session, ['It was compacted, and then it did something new:', ...blockers])
-  }
   const savedPath = join(mailbox(), `${session.sessionId}.saved.json`)
-  await writeFile(savedPath, JSON.stringify(inspection.saved, undefined, 2), { mode: 0o600 })
-
-  say(`Ending process ${session.pid}.`)
-  await endProcess(session).catch(async (error: Error) => {
-    await rm(savedPath, { force: true })
+  const startPath = join(mailbox(), `${session.sessionId}.start`)
+  const inspection = await ask(session, 'seal').catch((error: Error) => refuse(session, [error.message]))
+  let target: Target
+  try {
+    target = await readTarget(plan, inspection)
+    await writeFile(savedPath, JSON.stringify(target.saved, undefined, 2), { mode: 0o600 })
+    await writeFile(startPath, `${commandOf(target, { isFork: false })}\n`, { mode: 0o600 })
+    say(`Ending process ${session.pid}.`)
+    sendTerm(session.pid)
+  } catch (error) {
+    await ask(session, 'unseal').catch(() => undefined)
+    await Promise.all([rm(savedPath, { force: true }), rm(startPath, { force: true })])
     throw error
-  })
-  const mode = lastPermissionMode(await readTail(inspection.transcriptPath))
-  const problems: string[] = []
-
-  say('Starting the new session in the same tab.')
-  let started = await start(plan, commandOf(plan, inspection, mode, true))
-  const isFork = started !== undefined
-  if (started === undefined) {
-    problems.push('The new session did not start. The old session runs again under its old ID.')
-    say('The new session did not start. Starting the old session again.')
-    started = await start(plan, commandOf(plan, inspection, mode, false))
   }
-  if (started === undefined) {
-    say('The old session did not start again either. Its transcript is unchanged. Type this in its tab:')
-    say(`  ${commandOf(plan, inspection, mode, false)}`)
-    say(`Its scheduled prompts and monitors are in ${savedPath}`)
+
+  const stopped = (reason: string) =>
+    new Stopped(
+      [
+        reason,
+        `The session ${labelOf(target.session)} does not run now. Its transcript is complete. To start it, type this at the prompt of its tab:`,
+        `  . ${quote(startPath)}`,
+        `Its scheduled prompts and monitors, and what came during the restart, are in ${savedPath}`,
+      ].join('\n'),
+    )
+  let started: Started | undefined
+  let isFork = true
+  let held: Held[] = []
+  try {
+    const hasEnded = await readUntil(EXIT_MS, 200, async () => ((await listProcesses()).has(session.pid) ? undefined : true))
+    if (!hasEnded) throw new Error(`The process ${session.pid} got SIGTERM and did not end in 2 minutes. Wait until it ends.`)
+    held = (await readHeld(session.pid)).filter(({ isSaved }) => !isSaved)
+    if (held.length > 0) await writeFile(savedPath, JSON.stringify({ ...target.saved, held }, undefined, 2), { mode: 0o600 })
+    say('Starting the new session in the same tab.')
+    started = await start({ ...plan, target }, { isFork })
+    if (started === undefined) {
+      say('The new session did not start. Starting the old session again.')
+      isFork = false
+      started = await start({ ...plan, target }, { isFork })
+    }
+  } catch (error) {
+    throw stopped((error as Error).message)
+  }
+  if (started === undefined) throw stopped('The old session did not start again either.')
+  await rm(startPath, { force: true })
+  return finish({ ...plan, target }, started, { isFork, held, prompt, noMail, savedPath }).catch((error: Error) => {
+    say(`${labelOf(started.session)} runs in process ${started.session.pid}, but its check failed: ${error.message}`)
     return 1
-  }
+  })
+}
 
+async function readHeld(pid: number): Promise<Held[]> {
+  const path = join(mailbox(), heldFile(pid))
+  const text = await readFile(path, 'utf8').catch(() => undefined)
+  await rm(path, { force: true })
+  return text === undefined ? [] : (JSON.parse(text) as Held[])
+}
+
+type Finish = { isFork: boolean; held: readonly Held[]; prompt: string | undefined; noMail: string | undefined; savedPath: string }
+
+async function finish(plan: Plan, started: Started, { isFork, held, prompt, noMail, savedPath }: Finish) {
+  const { session, inspection, saved } = plan.target
+  const problems = isFork ? [] : ['The new session did not start. The old session runs again under its old ID.']
+  const attempt = <T>(step: Promise<T>) => step.catch((error: Error) => void problems.push(error.message))
   let restored: Restored | undefined
-  let mail = { text: 'not checked: the mod does not answer in the new session' } as Awaited<ReturnType<typeof checkMail>>
+  let mail: MailCheck = { text: `not checked: ${noMail ?? 'the mod does not answer in the new session'}` }
   let lost: string[] = []
   if (started.inspection !== undefined) {
     const now = started.inspection
-    restored = await ask(started.session, 'restore', { saved: inspection.saved, timeoutMs: 60_000 }).catch(
+    restored = await ask(started.session, 'restore', { saved, timeoutMs: 60_000 }).catch(
       (error: Error): Restored => ({ schedules: 0, monitors: 0, problems: [error.message] }),
     )
+    if (held.length > 0) {
+      await ask(started.session, 'deliver', { held }).catch((error: Error) => restored!.problems.push(`What came during the restart: ${error.message}`))
+    }
     problems.push(...restored.problems)
+    if (restored.problems.length > 0) problems.push(`What the swap saved is in ${savedPath}`)
     // The first row that a forked session gets writes its transcript file.
-    await ask(started.session, 'note', {
-      text: isFork
-        ? `session-swap started this session in a new process, in place of ${session.sessionId}.`
-        : 'session-swap started this session again. The new session with a new ID did not start.',
-    }).catch((error: Error) => problems.push(error.message))
+    await attempt(
+      ask(started.session, 'note', {
+        text: isFork
+          ? `session-swap started this session in a new process, in place of ${session.sessionId}.`
+          : 'session-swap started this session again. The new session with a new ID did not start.',
+      }),
+    )
     lost = inspection.environmentNames.filter(name => !now.environmentNames.includes(name))
     if (isDifferent(inspection.model, now.model)) problems.push(`The model was ${inspection.model} and is ${now.model}.`)
     if (lost.length > 0) problems.push(`The new process does not have these environment variables: ${lost.join(', ')}.`)
-    mail = await checkMail(started.session, session.name)
+    if (noMail === undefined) mail = await checkMail(started.session, session.name!)
     if (mail.isReached === false) problems.push(`Session mail: ${mail.text}.`)
-    if (prompt !== undefined) await ask(started.session, 'prompt', { text: prompt })
+    if (prompt !== undefined) await attempt(ask(started.session, 'prompt', { text: prompt }))
   } else {
-    problems.push(`The new session does not answer, so its scheduled prompts and monitors are not set. They are in ${savedPath}`)
+    problems.push(`The new session does not answer, so its scheduled prompts and monitors are not set. What the swap saved is in ${savedPath}`)
   }
 
   const after = (await listProcesses()).get(started.session.pid)
   const transcript = started.inspection?.transcriptPath
-  const bytes = transcript === undefined ? undefined : await stat(transcript).then(file => file.size, () => undefined)
+  const bytes = transcript === undefined ? undefined : await stat(transcript).then(({ size }) => size, () => undefined)
   if (session.name !== undefined && started.session.name !== session.name) {
     problems.push(`The name was "${session.name}" and is "${started.session.name}".`)
   }
@@ -282,7 +354,7 @@ export async function swap(plan: Plan, { instructions, prompt }: SwapOptions): P
   say(`  ${isFork ? 'New session ' : 'Old session '}   ${labelOf(started.session)}, process ${started.session.pid}, same tab`)
   say(`  Transcript     ${megabytes(plan.transcriptBytes)} before, ${bytes === undefined ? 'unknown' : megabytes(bytes)} now`)
   say(`  Memory         ${megabytes(plan.process.rssKb * 1024)} before, ${after === undefined ? 'unknown' : megabytes(after.rssKb * 1024)} now`)
-  if (restored !== undefined) say(`  Schedules      ${describeRestored(inspection.saved, restored)}`)
+  if (restored !== undefined) say(`  Schedules      ${describeRestored(saved, restored)}`)
   if (started.inspection !== undefined) say(`  Environment    ${lost.length === 0 ? 'each variable is there' : 'variables are missing'}`)
   say(`  Session mail   ${mail.text}`)
   if (isFork) say(`  Old transcript ${inspection.transcriptPath}, not changed after the compaction`)

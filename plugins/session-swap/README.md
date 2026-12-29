@@ -60,31 +60,40 @@ A session can swap itself: "swap yourself, then carry on with step 3". The comma
 when the turn ends, and its output goes to the log file that the command names. Without `--prompt`, the new session
 waits for you.
 
-Exit codes: 0 done, 1 refused and still in its old process, 2 wrong use, 3 started again with problems.
+Exit codes: 0 done, 1 refused and still in its old process, 2 wrong use, 3 started again with problems, 4 ended and not
+started again. With 4, the output names a file that starts the session again, and a file with its scheduled prompts and
+monitors.
 
 ### When it refuses
 
 It names each reason, and changes nothing:
 
-- The session runs a turn, a subagent or a background command, has queued prompts, or waits for an answer.
+- The session runs a turn, a subagent, a background command or another background task, or waits for an answer. When it
+  has queued prompts, it also gives their text.
 - Its prompt box holds text that you did not send.
 - It runs a monitor that started before the mod loaded and whose command is longer than 1,000 characters. Claude Code
   gives the mod only the start of such a command.
-- It is not in an Orca tab on this machine, or no shell started it.
+- session-swap loaded in it after a turn, for example with `/reload-plugins`, and no turn has ended since. The mod does
+  not know its tasks and effort yet. Send it a prompt, then try again.
+- It is not in an Orca tab on this machine, or it runs in tmux, screen or Zellij.
+- It was not started from the prompt of zsh or bash. A script or `bash -c` leaves no prompt to start it again.
 - It was started with a flag that this version does not know.
 
-It checks again after the compaction. If the session did something new by then, it stays in its old process, compacted.
+It checks again after the compaction. A turn that started in between can finish first, for up to 30 minutes. If another
+reason to refuse is there then, the session stays in its old process, compacted.
 
 ### What it does
 
 1. It compacts the session with self-compact.
 2. The mod in the session stops prompts from entering, and gives the scheduled prompts and the monitors with their exact
-   text. A copy goes to `~/.local/state/session-swap`, and is removed when they are all set again.
+   text. A copy goes to `~/.local/state/session-swap`, and is removed when they are all set again. A prompt that comes
+   from now on and that nobody typed, such as a letter or a scheduled run, goes to the new session.
 3. It ends the process with SIGTERM. When the shell of the tab is ready, it types the new command there:
    `claude … --resume <old ID> --fork-session`, with the name, model, effort and permission mode that the session had
    last, and with the other flags that it was started with.
 4. The new session sets the scheduled prompts and monitors that it does not have. A run that was due during the restart
-   comes one to two minutes later. A monitor starts with its full time limit.
+   comes one to two minutes later, but Claude Code itself handles a missed run of a durable schedule. A monitor starts
+   with its full time limit.
 5. It checks the new session, and prints the result.
 
 If the new session does not start, the command starts the old one again in the same tab, under its old ID.
@@ -94,13 +103,17 @@ It never deletes, moves or edits a transcript. The compaction adds its summary t
 ### Session mail
 
 With [session-mail](../session-mail/README.md) and its command on PATH, session-swap sends a test letter to the session's
-old address and waits for it to arrive. The letter asks for nothing, but the new session spends one short turn on it.
+old address and waits for it to arrive. The letter asks for nothing, but the new session spends one short turn on it. If
+session-mail did not list the session before the swap, no letter goes out.
 
 ### Limits of the command
 
 - The new process gets the environment of the tab's shell. A variable that you set only on the command line of the old
   session is lost, and the check names it. The command compares names, never values.
 - The effort is that of the last finished turn.
+- What you type in the tab during the restart is deleted before the new command is typed.
+- Inline JSON of a start flag, such as `--settings '{…}'`, is hidden in the output, but the command that it types in the
+  tab has it in full.
 - Files that the summary refers to are attached again, as after each `--resume` of a compacted session.
 - The mod looks for a request of the command once a second, in interactive sessions only.
 

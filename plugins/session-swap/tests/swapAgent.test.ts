@@ -8,12 +8,13 @@ const SESSION = '11111111-2222-3333-4444-555555555555'
 const MAILBOX = '/home/me/.local/state/session-swap'
 const REQUEST = `${MAILBOX}/77.request.json`
 const ANSWER = `${MAILBOX}/77.answer.json`
+const HELD = `${MAILBOX}/77.held.json`
 const NOW = Date.UTC(2026, 0, 5, 12, 0, 0)
 const HOUR = 3_600_000
 
 type Call = { tool: string; [input: string]: unknown }
 
-function host(on: On, { jobs = [], draft = '' }: { jobs?: Schedule[]; draft?: string } = {}) {
+function host(on: On, { jobs = [], draft = '', status = 'idle' }: { jobs?: Schedule[]; draft?: string; status?: 'idle' | 'busy' } = {}) {
   const files = new Map<string, string>()
   const calls: Call[] = []
   const notes: string[] = []
@@ -40,7 +41,7 @@ function host(on: On, { jobs = [], draft = '' }: { jobs?: Schedule[]; draft?: st
     return { value: undefined }
   })
   on('session.start', (_, { cwd }) => ({ cwd }))
-  on('session.info', () => ({ value: { transcriptPath: `/home/me/.claude/projects/-work/${SESSION}.jsonl`, state: { status: 'idle' } } }))
+  on('session.info', () => ({ value: { transcriptPath: `/home/me/.claude/projects/-work/${SESSION}.jsonl`, state: { status } } }))
   on('session.append', (_, { message }) => {
     notes.push(JSON.stringify(message))
     return { message, uuid: 'u' }
@@ -96,9 +97,11 @@ test('inspect gives the schedules, the monitors, the effort and the names of the
   await $.tool.call({ tool: 'Monitor', description: 'watch', timeout_ms: 5000, command: 'tail -f log' })
   await stop($, {
     effort: { level: 'high' },
+    permission_mode: 'plan',
     background_tasks: [
       { id: 'm1', type: 'monitor', status: 'running', description: 'watch', command: 'tail -f log' },
       { id: 'b1', type: 'shell', status: 'running', description: 'build' },
+      { id: 'w1', type: 'workflow', status: 'running', description: 'sweep' },
     ],
   })
   const answer = await ask<Inspection>(h, 'inspect')
@@ -107,6 +110,9 @@ test('inspect gives the schedules, the monitors, the effort and the names of the
     monitors: [{ description: 'watch', timeout_ms: 5000, command: 'tail -f log' }],
   })
   expect(answer?.result.tasks).toEqual(['build'])
+  expect(answer?.result.otherTasks).toEqual(['sweep'])
+  expect(answer?.result.permissionMode).toBe('plan')
+  expect(answer?.result.blindSince).toBeUndefined()
   expect(answer?.result.effort).toBe('high')
   expect(answer?.result.model).toBe('haiku')
   expect(answer?.result.paneKey).toBe('tab:leaf')
@@ -142,6 +148,19 @@ test('compact calls self-compact with the instructions', async ($, on) => {
   expect(toolsOf(h)).toEqual([{ tool: 'mcp__self-compact__compact', instructions: 'Keep the plan.' }])
 })
 
+test('compact starts nothing while a turn runs', async ($, on) => {
+  const h = host(on, { status: 'busy' })
+  await begin($)
+  expect((await ask(h, 'compact'))?.error).toContain('runs a turn')
+  expect(toolsOf(h)).toEqual([])
+})
+
+test('until a turn ends, inspect says since when the mod knows nothing', async ($, on) => {
+  const h = host(on)
+  await begin($)
+  expect((await ask<Inspection>(h, 'inspect'))?.result.blindSince).toBe(NOW)
+})
+
 test('a sealed session refuses prompts until it is unsealed or a minute passes', async ($, on) => {
   const h = host(on)
   await begin($)
@@ -150,11 +169,38 @@ test('a sealed session refuses prompts until it is unsealed or a minute passes',
   expect((await ask(h, 'seal'))?.error).toContain('Another swap')
   await ask(h, 'unseal')
   expect((await type($, 'hello')).drop).toBeUndefined()
+  await h.clock.advance(30_000)
   await ask(h, 'seal')
-  await h.clock.advance(60_000)
+  // The timer of the first seal would end here.
+  await h.clock.advance(35_000)
+  expect((await type($, 'too soon')).drop).toBeDefined()
+  await h.clock.advance(30_000)
   await settle()
   expect((await type($, 'again')).drop).toBeUndefined()
   expect(h.prompts).toEqual(['hello', 'again'])
+})
+
+test('a sealed session keeps the prompts that no person can send again', async ($, on) => {
+  const h = host(on, { jobs: [daily] })
+  await begin($)
+  await ask(h, 'seal')
+  await $.prompt.submit({ text: 'Nightly.', origin: { kind: 'scheduled-trigger' }, wait: false })
+  await $.prompt.submit({ text: 'A letter.', origin: { kind: 'peer-send-message' }, wait: false })
+  await type($, 'typed')
+  for (let i = 0; i < 2; i++) await $.prompt.submit({ text: 'From a plugin.', origin: { kind: 'plugin', name: 'mail' }, wait: false })
+  const held = JSON.parse(h.files.get(HELD) ?? '[]')
+  expect(held).toEqual([
+    { text: 'Nightly.', from: 'scheduled-trigger', isSaved: true },
+    { text: 'A letter.', from: 'peer-send-message', isSaved: false },
+    { text: 'From a plugin.', from: 'plugin', isSaved: false },
+  ])
+  expect(h.prompts).toEqual([])
+  await ask(h, 'unseal')
+  await settle()
+  expect(h.files.has(HELD)).toBe(false)
+  expect(h.prompts[0]).toBe('Nightly.')
+  expect(h.prompts[1]).toContain('It is not from the user (source: peer-send-message).\n\nA letter.')
+  expect(h.prompts.length).toBe(2)
 })
 
 test('restore sets only the schedules that are not there', async ($, on) => {
@@ -180,9 +226,23 @@ test('a run that was due during the restart comes soon after it', async ($, on) 
   const calls = toolsOf(h)
   expect(calls.map(call => [call.tool, call.prompt, call.recurring])).toEqual([
     ['CronCreate', daily.prompt, false],
-    ['CronCreate', '/loop check it', false],
+    ['ScheduleWakeup', '/loop check it', undefined],
   ])
   expect(calls[0]?.cron).toMatch(/^\d+ \d+ \d+ \d+ \*$/)
+})
+
+test('a durable schedule is left to Claude Code when its run was missed', async ($, on) => {
+  const h = host(on, { jobs: [{ ...daily, id: 'z', durable: true }] })
+  await begin($)
+  await ask(h, 'restore', { saved: { schedules: [{ ...daily, durable: true, nextFireAt: NOW - 1000 }], monitors: [] } })
+  expect(toolsOf(h)).toEqual([])
+})
+
+test('two schedules that are the same are both set', async ($, on) => {
+  const h = host(on, { jobs: [{ ...daily, id: 'z' }] })
+  await begin($)
+  await ask(h, 'restore', { saved: { schedules: [daily, { ...daily, id: 'b' }], monitors: [] } })
+  expect(toolsOf(h).length).toBe(1)
 })
 
 test('restore starts the monitors, and a second swap still knows them', async ($, on) => {

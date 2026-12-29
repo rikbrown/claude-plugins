@@ -1,9 +1,7 @@
 import type { Register } from 'claude-code'
 
 import { guardSettings, refuseRewrite } from './rewriteGuard'
-import { listen, newState, readStop, trackMonitor } from './swapAgent'
-
-const SEALED = 'session-swap is starting this session again in a new process. Send the prompt again in a few seconds.'
+import { hold, listen, newState, readStop, trackMonitor } from './swapAgent'
 
 export const register: Register = (on, options) => {
   const settings = guardSettings(options)
@@ -46,7 +44,7 @@ export const register: Register = (on, options) => {
   })
 
   on('prompt.submit', async ($, e, next) => {
-    if (swap.isSealed) return { drop: SEALED }
+    if (swap.isSealed) return { drop: await hold($, swap, e.text, e.origin) }
     const entered = await next(e)
     if (entered.drop === undefined && swap.mailToken !== undefined && e.text.includes(swap.mailToken)) swap.hasMail = true
     return entered

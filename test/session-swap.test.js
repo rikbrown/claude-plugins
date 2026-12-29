@@ -6,11 +6,11 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { listBlockers } from '../plugins/session-swap/cli/blockers.ts';
-import { quote, readStartFlags, startCommand } from '../plugins/session-swap/cli/flags.ts';
+import { listBlockers, matchShells } from '../plugins/session-swap/cli/blockers.ts';
+import { hideJson, quote, readStartFlags, startCommand } from '../plugins/session-swap/cli/flags.ts';
 import { addressOf } from '../plugins/session-swap/cli/mailCheck.ts';
-import { readArguments } from '../plugins/session-swap/cli/processes.ts';
-import { findSession, isResumableFrom, lastPermissionMode, queuedPrompts } from '../plugins/session-swap/cli/sessions.ts';
+import { isInteractiveShell, readArguments } from '../plugins/session-swap/cli/processes.ts';
+import { findSession, hasReplyBetween, isResumableFrom, lastPermissionMode, queuedPrompts } from '../plugins/session-swap/cli/sessions.ts';
 
 const CLI = fileURLToPath(new URL('../plugins/session-swap/bin/session-swap', import.meta.url));
 const ID = '11111111-2222-3333-4444-555555555555';
@@ -20,7 +20,7 @@ const run = (args, env) =>
     execFile(CLI, args, { env: { ...process.env, ...env } }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr })));
 
 const idle = {
-  status: 'idle', hasDraft: false, agents: [], tasks: [], unknownMonitors: [], saved: { schedules: [], monitors: [] }, hasSelfCompact: true, shells: 0, queue: [],
+  status: 'idle', hasDraft: false, agents: [], tasks: [], otherTasks: [], unknownMonitors: [], hasSelfCompact: true, shells: 0, queue: [], isBlind: false,
 };
 
 test('start flags: keeps configuration, drops the prompt and what the swap sets itself', () => {
@@ -31,9 +31,21 @@ test('start flags: keeps configuration, drops the prompt and what the swap sets 
     ]),
     {
       kept: ['--plugin-dir', '/a', '--plugin-dir', '/b', '--debug', '--add-dir', '/x', '/y', '--settings={"a":1}', '--verbose'],
-      hasBypass: true, unknown: [], model: 'opus[1m]', effort: 'high',
+      hasBypass: true, unknown: [], model: 'opus[1m]', effort: 'high', permissionMode: 'bypassPermissions',
     },
   );
+});
+
+test('start flags: the permission mode of the flags is used when the session gives none', () => {
+  const command = args => startCommand({ cwd: '/work', program: 'claude', flags: readStartFlags(args), sessionId: ID }, { isFork: false });
+  assert.match(command(['--permission-mode', 'plan']), / --permission-mode plan /);
+  assert.match(command(['--dangerously-skip-permissions']), / --permission-mode bypassPermissions --allow-dangerously-skip-permissions /);
+  assert.doesNotMatch(command(['--allow-dangerously-skip-permissions']), /--permission-mode/);
+});
+
+test('start flags: inline JSON is hidden in what is printed', () => {
+  const flags = readStartFlags(['--settings', '{"env":{"TOKEN":"secret"}}', '--mcp-config={"a":"secret"}', '--settings=/a/b.json']);
+  assert.deepEqual(hideJson(flags).kept, ['--settings', '<JSON>', '--mcp-config=<JSON>', '--settings=/a/b.json']);
 });
 
 test('start flags: names a flag that it does not know, and reads nothing after --', () => {
@@ -76,12 +88,27 @@ test('blockers: an idle session has none, and each activity has its own reason',
   assert.match(reasons({ hasDraft: true }), /not sent/);
   assert.match(reasons({ unknownMonitors: ['logs'], shells: 1 }), /^It runs a monitor whose full command is not known.*logs/);
   assert.match(reasons({ hasSelfCompact: false }), /self-compact/);
+  assert.match(reasons({ otherTasks: ['the sweep'] }), /runs a background task: the sweep/);
+  assert.match(reasons({ isBlind: true }), /loaded in it after a turn/);
 });
 
-test('blockers: the shell of a monitor and a task that ended block nothing', () => {
-  const saved = { schedules: [], monitors: [{ description: 'logs', timeout_ms: 1, command: 'tail -f log' }] };
-  assert.deepEqual(listBlockers({ ...idle, saved, shells: 1, tasks: ['ended'] }), []);
-  assert.equal(listBlockers({ ...idle, saved, shells: 2 }).length, 1);
+test('blockers: a task that ended blocks nothing', () => {
+  assert.deepEqual(listBlockers({ ...idle, tasks: ['ended'] }), []);
+});
+
+test('shells: each is matched to its monitor, and a monitor without one has ended', () => {
+  const monitor = command => ({ description: 'logs', timeout_ms: 1, command });
+  const shell = command => `/bin/zsh -c source /home/me/.claude/shell-snapshots/a.sh && eval ${command}`;
+  const [short, long, socket] = [monitor('tail -f log'), monitor("tail -f log | grep 'a b'"), { description: 'ws', timeout_ms: 1, ws: { url: 'ws://x' } }];
+  const quoted = shell(`'tail -f log | grep '"'"'a b'"'"''`);
+  assert.deepEqual(matchShells([short, long, socket], [shell("'tail -f log'"), quoted]), { running: [short, long, socket], others: 0 });
+  assert.deepEqual(matchShells([short, long], [quoted]), { running: [long], others: 0 });
+  assert.deepEqual(matchShells([long], [shell("'npm run build'")]), { running: [], others: 1 });
+});
+
+test('shell: only a zsh or bash that shows a prompt is accepted', () => {
+  for (const args of [['-/bin/zsh', '-l'], ['zsh'], ['/bin/bash', '--rcfile', '/x/rc', '-i'], ['bash', '-o', 'vi']]) assert.ok(isInteractiveShell(args));
+  for (const args of [['/bin/bash', '/x/run.sh'], ['bash', '-lc', 'claude'], ['zsh', '-c', 'claude'], ['fish'], ['dash'], []]) assert.ok(!isInteractiveShell(args));
 });
 
 test('find a session: by name, ID and start of an ID, and never by a name that two have', () => {
@@ -105,11 +132,20 @@ test('transcript: gives the last permission mode and the prompts that still wait
     row({ type: 'queue-operation', operation: 'enqueue', content: 'two', timestamp: at }),
     row({ type: 'queue-operation', operation: 'enqueue', content: 'three', timestamp: at }),
     row({ type: 'queue-operation', operation: 'remove', content: 'two', timestamp: at }),
+    row({ type: 'queue-operation', operation: 'remove', content: 'from before the part that was read', timestamp: at }),
     row({ type: 'queue-operation', operation: 'dequeue', timestamp: at }),
     '{"type":"queue-operation","oper',
   ];
   assert.equal(lastPermissionMode(lines), 'acceptEdits');
   assert.deepEqual(queuedPrompts(lines, Date.parse('2026-01-05T00:00:00Z')), ['three']);
+});
+
+test('transcript: tells if a turn of this process came before the mod loaded', () => {
+  const lines = [JSON.stringify({ type: 'assistant', timestamp: '2026-01-05T12:00:00Z' })];
+  const at = hour => Date.parse(`2026-01-05T${hour}:00:00Z`);
+  assert.ok(hasReplyBetween(lines, at(11), at(13)));
+  assert.ok(!hasReplyBetween(lines, at(13), at(14)));
+  assert.ok(!hasReplyBetween(lines, at(10), at(11)));
 });
 
 test('transcript folder: tells if --resume finds it from a directory', () => {
@@ -122,6 +158,8 @@ test('mail address: takes the row of the new session under the old name', () => 
   assert.equal(addressOf(list, ID, 'my app'), 'laptop/my app');
   assert.equal(addressOf(list, ID, 'renamed'), undefined);
   assert.equal(addressOf(list, 'aaaaaaaa-1', 'my app'), undefined);
+  assert.equal(addressOf('laptop/my app [11111111]  (away)', ID, 'my app'), undefined);
+  assert.equal(addressOf('laptop/the new one [11111111]', ID, 'the  "new" one'), 'laptop/the new one');
 });
 
 test('process arguments: keeps spaces, empty values and line breaks apart', async () => {

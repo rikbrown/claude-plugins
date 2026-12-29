@@ -36,8 +36,18 @@ export function isAncestor(processes: Map<number, Process>, ancestor: number, of
   return false
 }
 
-export const isShell = ({ command }: Process) =>
-  /^-?(zsh|bash|fish|sh|dash|ksh)$/.test(basename(command.split(' ')[0]!))
+const SHELL_FLAGS_WITH_VALUE = ['--rcfile', '--init-file', '-o', '+o', '-O', '+O']
+
+// A shell that runs a script or a -c command shows no prompt when the session ends.
+export function isInteractiveShell([name = '', ...args]: readonly string[]) {
+  if (!/^-?(zsh|bash)$/.test(basename(name))) return false
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at]!
+    if (SHELL_FLAGS_WITH_VALUE.includes(arg)) at += 1
+    else if (!/^(--.+|[-+](?!.*c).+)$/.test(arg)) return false
+  }
+  return true
+}
 
 export const hasTerminal = ({ tty }: Process) => !tty.startsWith('?')
 

@@ -1,7 +1,19 @@
-import type { EngineInterface } from 'claude-code'
+import type { EngineInterface, PromptOrigin, Timer } from 'claude-code'
 
-import { MAILBOX, answerFile, requestFile } from './contract'
-import type { Answer, Answers, Compaction, Inspection, MonitorInput, Request, Restored, Saved, Schedule, SessionStatus } from './contract'
+import { MAILBOX, answerFile, heldFile, requestFile } from './contract'
+import type {
+  Answer,
+  Answers,
+  Compaction,
+  Held,
+  Inspection,
+  MonitorInput,
+  Request,
+  Restored,
+  Saved,
+  Schedule,
+  SessionStatus,
+} from './contract'
 
 const POLL_MS = 1000
 const SEAL_MS = 60_000
@@ -11,17 +23,24 @@ const COMPACT_STARTED = 'Compaction started.'
 const CLIPPED_COMMAND_LENGTH = 1000
 const LONGEST_MONITOR_MS = 1_800_000
 const MISSED_RUN_DELAY_MS = 90_000
+const TASKS_WITH_OWN_CHECK = ['shell', 'subagent', 'monitor']
+const SOURCES_OF_THE_PERSON = ['bridge', 'slack-ping', 'scheduled-trigger']
 
 type Task = { id: string; type: string; status: string; description?: string; command?: string }
-type Stop = { effort?: { level?: string }; background_tasks?: Task[] }
+type Stop = { effort?: { level?: string }; permission_mode?: string; background_tasks?: Task[] }
 
 export type SwapState = {
   mailbox: string
   pid: string
   compaction: Compaction
   isSealed: boolean
+  sealTimer: Timer | undefined
+  areSchedulesRead: boolean
+  held: Held[]
   isAnswering: boolean
+  blindSince: number | undefined
   effort: string | undefined
+  permissionMode: string | undefined
   tasks: Task[]
   monitors: Map<string, MonitorInput>
   mailToken: string | undefined
@@ -33,8 +52,13 @@ export const newState = (): SwapState => ({
   pid: '',
   compaction: 'none',
   isSealed: false,
+  sealTimer: undefined,
+  areSchedulesRead: false,
+  held: [],
   isAnswering: false,
+  blindSince: undefined,
   effort: undefined,
+  permissionMode: undefined,
   tasks: [],
   monitors: new Map(),
   mailToken: undefined,
@@ -45,8 +69,8 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 const nameOf = (task: Task) => task.description || task.command || task.id
 
 export function trackMonitor(state: SwapState, input: MonitorInput, result: unknown) {
-  const taskId = (result as { taskId?: unknown } | undefined)?.taskId
-  if (typeof taskId !== 'string') return
+  const { taskId, endsWithFinalResponse } = (result ?? {}) as { taskId?: unknown; endsWithFinalResponse?: boolean }
+  if (typeof taskId !== 'string' || endsWithFinalResponse) return
   const { description, timeout_ms, command, ws } = input
   state.monitors.set(taskId, {
     description,
@@ -57,7 +81,9 @@ export function trackMonitor(state: SwapState, input: MonitorInput, result: unkn
 }
 
 export function readStop(state: SwapState, stop: Stop) {
+  state.blindSince = undefined
   state.effort = stop.effort?.level ?? state.effort
+  state.permissionMode = stop.permission_mode ?? state.permissionMode
   state.tasks = (stop.background_tasks ?? []).filter(task => task.status === 'running' || task.status === 'pending')
   const running = new Set(state.tasks.map(task => task.id))
   for (const id of state.monitors.keys()) if (!running.has(id)) state.monitors.delete(id)
@@ -83,9 +109,10 @@ async function readSchedules($: EngineInterface): Promise<Schedule[]> {
   }))
 }
 
-async function readStatus($: EngineInterface, state: SwapState): Promise<SessionStatus> {
+async function readStatus($: EngineInterface, state: SwapState): Promise<SessionStatus & { transcriptPath: string }> {
   const [info, box] = await Promise.all([$.session.info(), $.prompt.read()])
   return {
+    transcriptPath: info.transcriptPath,
     status: info.state?.status ?? 'idle',
     waitingFor: info.state?.waitingFor,
     hasDraft: box.text.trim() !== '',
@@ -94,9 +121,8 @@ async function readStatus($: EngineInterface, state: SwapState): Promise<Session
 }
 
 async function inspect($: EngineInterface, state: SwapState): Promise<Inspection> {
-  const [status, info, schedules, agents, config, tools, paneKey, environment] = await Promise.all([
+  const [status, schedules, agents, config, tools, paneKey, environment] = await Promise.all([
     readStatus($, state),
-    $.session.info(),
     readSchedules($),
     $.agent.list(),
     $.config.list(),
@@ -110,18 +136,21 @@ async function inspect($: EngineInterface, state: SwapState): Promise<Inspection
     ...status,
     saved: { schedules, monitors: [...state.monitors.values()] },
     agents: agents.filter(agent => ['pending', 'running'].includes(agent.taskStatus)).map(agent => agent.description),
-    tasks: state.tasks.filter(task => task.type !== 'monitor').map(nameOf),
+    tasks: state.tasks.filter(task => task.type === 'shell').map(nameOf),
+    otherTasks: state.tasks.filter(task => !TASKS_WITH_OWN_CHECK.includes(task.type)).map(nameOf),
     unknownMonitors: state.tasks.filter(task => task.type === 'monitor' && !state.monitors.has(task.id)).map(nameOf),
     model: typeof model === 'string' ? model : undefined,
     effort: state.effort,
+    permissionMode: state.permissionMode,
+    blindSince: state.blindSince,
     paneKey,
-    transcriptPath: info.transcriptPath,
     environmentNames: environment.stdout.split('\n').filter(Boolean).sort(),
     hasSelfCompact: tools.some(tool => tool.name === COMPACT_TOOL),
   }
 }
 
 async function compact($: EngineInterface, state: SwapState, instructions: string | undefined) {
+  if ((await $.session.info()).state?.status === 'busy') throw new Error('It runs a turn.')
   state.compaction = 'requested'
   const { result, deny } = await $.tool.call({
     tool: COMPACT_TOOL,
@@ -129,28 +158,63 @@ async function compact($: EngineInterface, state: SwapState, instructions: strin
   })
   if (deny !== undefined) throw new Error(`self-compact refused: ${deny}`)
   if (result !== COMPACT_STARTED) {
-    throw new Error('This session runs an old self-compact. Update it to 0.5.0 or later and run /reload-plugins there. It compacts at the end of its next turn.')
+    throw new Error(
+      'self-compact did not start at once: a turn started first, or the session runs a version before 0.5.0. The session compacts when its next turn ends.',
+    )
   }
   return null
 }
 
 async function seal($: EngineInterface, state: SwapState): Promise<Inspection> {
   if (state.isSealed) throw new Error('Another swap of this session is running.')
-  state.isSealed = true
+  Object.assign(state, { isSealed: true, areSchedulesRead: false, held: [] })
+  const heldPath = `${state.mailbox}/${heldFile(state.pid)}`
   try {
+    // An earlier process can have had this ID.
+    if (await $.fs.exists(heldPath)) await $.fs.remove(heldPath)
     const inspection = await inspect($, state)
-    $.clock.after(SEAL_MS, () => {
-      state.isSealed = false
-    })
+    state.areSchedulesRead = true
+    state.sealTimer = $.clock.after(SEAL_MS, () => void unseal($, state))
     return inspection
   } catch (error) {
-    state.isSealed = false
+    await unseal($, state)
     throw error
   }
 }
 
-const isWakeup = ({ cron, prompt, recurring }: Schedule) =>
-  recurring !== true && /^\d+ \d+ \* \* \*$/.test(cron) && /^(\/loop\b|<<autonomous-loop)/.test(prompt)
+// Answers what the sender of a prompt reads when the session is sealed.
+export async function hold($: EngineInterface, state: SwapState, text: string, { kind }: PromptOrigin) {
+  if (kind === 'composer') {
+    return 'session-swap is starting this session again in a new process. Send the prompt again when the new session is ready.'
+  }
+  // A plugin can send a refused prompt again each second.
+  if (kind !== 'plugin' || !state.held.some(held => held.text === text)) {
+    state.held.push({ text, from: kind, isSaved: kind === 'scheduled-trigger' && state.areSchedulesRead })
+  }
+  await $.fs.write(`${state.mailbox}/${heldFile(state.pid)}`, JSON.stringify(state.held))
+  return 'session-swap is starting this session again in a new process, and gives it this prompt.'
+}
+
+async function unseal($: EngineInterface, state: SwapState) {
+  state.sealTimer?.cancel()
+  const { held } = state
+  Object.assign(state, { isSealed: false, sealTimer: undefined, held: [] })
+  if (held.length === 0) return null
+  await $.fs.remove(`${state.mailbox}/${heldFile(state.pid)}`)
+  // A plugin knows that its prompt did not enter, and can send it again itself.
+  return deliver($, held.filter(({ from }) => from !== 'plugin'))
+}
+
+async function deliver($: EngineInterface, held: readonly Held[]) {
+  for (const { text, from } of held) {
+    const isOfThePerson = SOURCES_OF_THE_PERSON.includes(from)
+    submit($, isOfThePerson ? text : `This came while the session was restarting. It is not from the user (source: ${from}).\n\n${text}`)
+  }
+  return null
+}
+
+const isWakeup = ({ cron, prompt, recurring, durable }: Schedule) =>
+  recurring !== true && durable !== true && /^\d+ \d+ \* \* \*$/.test(cron) && /^(\/loop\b|<<autonomous-loop)/.test(prompt)
 
 const cronAt = (time: number) => {
   const at = new Date(time)
@@ -158,30 +222,32 @@ const cronAt = (time: number) => {
 }
 
 const isSame = (a: Schedule, b: Schedule) =>
-  a.cron === b.cron && a.prompt === b.prompt && (a.recurring === true) === (b.recurring === true)
+  a.cron === b.cron && a.prompt === b.prompt && (a.recurring === true) === (b.recurring === true) && (a.durable === true) === (b.durable === true)
 
-async function restoreSchedule($: EngineInterface, saved: Schedule, present: readonly Schedule[], now: number) {
+async function restoreSchedule($: EngineInterface, saved: Schedule, isThere: boolean, now: number) {
   const { cron, prompt, recurring = false, durable = false, nextFireAt } = saved
-  const there = present.find(schedule => isSame(schedule, saved))
   const isMissed = nextFireAt !== undefined && nextFireAt <= now
   const results = []
-  if (isMissed) {
-    if (!recurring && there !== undefined) results.push(await $.tool.call({ tool: 'CronDelete', id: there.id }))
-    const soon = cronAt(now + MISSED_RUN_DELAY_MS)
-    results.push(await $.tool.call({ tool: 'CronCreate', cron: soon, prompt, recurring: false }))
-  }
-  if (there === undefined && (recurring || !isMissed)) {
+  if (isWakeup(saved) && nextFireAt !== undefined) {
+    if (isThere) return
     results.push(
-      isWakeup(saved) && nextFireAt !== undefined
-        ? await $.tool.call({
-            tool: 'ScheduleWakeup',
-            delaySeconds: Math.max(60, Math.round((nextFireAt - now) / 1000)),
-            reason: 'Set again by session-swap',
-            prompt,
-            noop: true,
-          })
-        : await $.tool.call({ tool: 'CronCreate', cron, prompt, recurring, durable }),
+      await $.tool.call({
+        tool: 'ScheduleWakeup',
+        delaySeconds: Math.max(60, Math.round((nextFireAt - now) / 1000)),
+        reason: 'Set again by session-swap',
+        prompt,
+        noop: true,
+      }),
     )
+  } else {
+    // Claude Code keeps a durable schedule in a file, and handles its missed runs itself.
+    if (isMissed && !durable) {
+      const soon = cronAt(now + MISSED_RUN_DELAY_MS)
+      results.push(await $.tool.call({ tool: 'CronCreate', cron: soon, prompt, recurring: false }))
+    }
+    if (!isThere && (recurring || !isMissed)) {
+      results.push(await $.tool.call({ tool: 'CronCreate', cron, prompt, recurring, durable }))
+    }
   }
   const failed = results.find(result => result.deny !== undefined || result.isError)
   if (failed !== undefined) throw new Error(failed.deny ?? failed.text ?? 'the tool failed')
@@ -192,7 +258,9 @@ async function restore($: EngineInterface, state: SwapState, { schedules, monito
   const [present, now] = await Promise.all([readSchedules($), $.clock.now()])
   for (const schedule of schedules) {
     try {
-      await restoreSchedule($, schedule, present, now)
+      const at = present.findIndex(other => isSame(other, schedule))
+      if (at !== -1) present.splice(at, 1)
+      await restoreSchedule($, schedule, at !== -1, now)
       restored.schedules += 1
     } catch (error) {
       restored.problems.push(`The scheduled prompt "${schedule.cron}" is not set: ${messageOf(error)}`)
@@ -216,8 +284,8 @@ async function writeNote($: EngineInterface, text: string) {
   return null
 }
 
-async function submit($: EngineInterface, text: string) {
-  void $.prompt.submit({ text, wait: false }).catch((error: unknown) => $.ui.toast(`session-swap: ${messageOf(error)}`))
+function submit($: EngineInterface, text: string) {
+  void $.prompt.submit({ text }).catch((error: unknown) => $.ui.toast(`session-swap: ${messageOf(error)}`))
   return null
 }
 
@@ -237,12 +305,13 @@ async function run($: EngineInterface, state: SwapState, request: Request): Prom
     case 'seal':
       return seal($, state)
     case 'unseal':
-      state.isSealed = false
-      return null
+      return unseal($, state)
     case 'restore':
       return restore($, state, required(request.saved, 'saved'))
     case 'note':
       return writeNote($, required(request.text, 'text'))
+    case 'deliver':
+      return deliver($, required(request.held, 'held'))
     case 'prompt':
       return submit($, required(request.text, 'text'))
     case 'mail':
@@ -278,6 +347,7 @@ export async function listen($: EngineInterface, state: SwapState) {
   if (home === undefined || CLAUDE_PID === undefined) return
   state.mailbox = `${home}/${MAILBOX}`
   state.pid = CLAUDE_PID
+  state.blindSince = await $.clock.now()
   $.clock.every(POLL_MS, () => {
     if (state.isAnswering) return
     state.isAnswering = true
