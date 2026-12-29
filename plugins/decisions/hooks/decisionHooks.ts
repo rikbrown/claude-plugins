@@ -22,7 +22,7 @@ export function registerDecisionHooks(on: On) {
     const call = { id: e.tool_use_id, mention: isSubagent ? null : e.tool_use_id }
     switch (request.action) {
       case 'list':
-        return answerList($, request.query)
+        return answerList($, request.query, isSubagent)
       case 'log':
         return answerLog($, request, call)
       default:

@@ -10,8 +10,8 @@ Each message of the person has an ID, such as M7, that you see beside it.
 - text: the answer only, in markdown. Do not repeat it in prose. Other news of the turn goes in prose.
 - to: the message that you answer, or a list when one answer covers several. Leave it out to answer the message that \
 started this turn.
-- later: in place of text, when the answer waits on work or on evidence: one line that names what it waits on. It is not \
-shown as an answer. Then reply to the same message, with to, when the answer is ready.
+- later: in place of text, when the answer waits on work or on evidence: one line that names what it waits on, \
+never a choice or an approval of the person. It is not shown as an answer. Then reply to the same message, with to, when the answer is ready.
 
 Not for an acknowledgement of a ruling, a command or an instruction, a progress note, or a merged change: write prose, \
 or nothing.
@@ -57,8 +57,8 @@ moves to it.
 - rule: record the person's ruling when they give it. For an answer to a digest line, give id L14 and their words. Then \
 do the work and log it.
 - withdraw: close a decision that no longer applies. Give the reason in ruling.
-- list: return the open decisions of this worktree in full, and the 5 latest closed ones in one line each. Use it \
-after a compaction, and before you name an open ID that you did not raise in this context. Give ids to read given \
+- list: return the open decisions of this worktree in full, the 5 latest closed ones in one line each, and the messages \
+of the person that have no reply. Use it after a compaction, and before you name an open ID that you did not raise in this context. Give ids to read given \
 decisions, or lines of the digest, in full. Give before, and optionally limit, to page through older closed decisions.
 
 The digest is a shell command, for the coordinator of an epic, or for a session with no coordinator when its work ends: \

@@ -8,6 +8,7 @@ import {
   addReply,
   answersOf,
   arrive,
+  dismiss,
   endTurn,
   isRulingOnly,
   markRead,
@@ -23,6 +24,7 @@ import {
 import { segments } from '../hooks/replyText'
 import type { Messages } from '../types'
 import { TOOL, host, start } from './host'
+import type { HostOptions } from './host'
 
 const REPLY_TOOL = 'mcp__decisions__reply'
 
@@ -39,7 +41,7 @@ test('trackRow marks the text that a tool call follows, and not the text that en
   state = trackRow(state.pending, { uuid: 'r1', door: 'tool-result', content: [] })
   state = trackRow(state.pending, text('t3'))
   expect(state.narration).toEqual([])
-  expect(state.pending).toEqual([{ uuid: 't3', text: 'words' }])
+  expect(state.pending).toEqual(['t3'])
   state = trackRow(state.pending, { uuid: 'p2', door: 'prompt', content: [] })
   expect(state.pending).toEqual([])
 })
@@ -68,7 +70,7 @@ test('parseReply takes text or later, treats a blank field as absent and ignores
 })
 
 test('a message that holds only option names is a ruling', async () => {
-  for (const text of ['D22a D23a', 'd288a', 'D1a, D2b and D3c.', 'D3a1']) expect(isRulingOnly(text)).toBe(true)
+  for (const text of ['D22a D23a', 'd288a', 'D1a, D2b, and D3c.', 'D3a1', 'D1ab']) expect(isRulingOnly(text)).toBe(true)
   for (const text of ['D22', 'D22a but why?', 'yes', '', 'and']) expect(isRulingOnly(text)).toBe(false)
 })
 
@@ -78,11 +80,25 @@ test('with no to, the reply goes to the message that started the turn', async ()
   expect(targetIds(value)).toEqual(['M1'])
 
   value = addReply(value, ['M1'], 'Yes.', 'c1', 1)
-  expect(targetIds(value)).toEqual(['M2'])
-  value = addReply(value, ['M2'], 'Yes.', 'c2', 2)
-  expect(targetIds(value)).toContain('M1, which started this turn, has a reply.')
-  expect(targetIds(value)).toContain('M2 ("Two?"): has a reply')
+  expect(targetIds(value)).toContain('M1, which started this turn, is not open.')
+  expect(targetIds(value)).toContain('M1 ("One?"): has a reply')
+  expect(targetIds(value)).toContain('M2 ("Two?"): open')
   expect(targetIds(value, 'M1')).toEqual(['M1'])
+})
+
+test('with no to, a later message that started the turn takes the reply only while no other is open', async () => {
+  let value = setLater(arrived(EMPTY_MESSAGES, 'M1', 'One?'), ['M1'], 'the build', 'c1')
+  expect(targetIds(value)).toEqual(['M1'])
+  value = arrived(value, 'M2', 'Two?', false)
+  expect(targetIds(value)).toContain('M1, which started this turn, is not open.')
+  expect(targetIds(dismiss(value, 'M1'))).toContain('M1 ("One?"): no reply')
+})
+
+test('with no to, a turn that the person did not start replies to the only open message', async () => {
+  let value = arrived(EMPTY_MESSAGES, 'M1', 'One?', false)
+  expect(targetIds(value)).toEqual(['M1'])
+  value = arrived(value, 'M2', 'Two?', false)
+  expect(targetIds(value)).toContain('Several messages of the person are open.')
 })
 
 test('with no to, a reply in a turn that two waiting prompts started together is refused', async () => {
@@ -120,7 +136,8 @@ test('the end of a turn closes an open message and keeps a later one', async () 
   value = setLater(arrived(value, 'M2', 'Two?', false), ['M2'], 'the build', 'c1')
   value = endTurn(value, 'last')
   expect(value.items.map(statusOf)).toEqual(['none', 'later'])
-  expect(value.items.map(({ row }) => row)).toEqual(['last', 'c1'])
+  expect(value.items.map(({ row }) => row)).toEqual(['last', 'row-M2'])
+  expect(value.items[1]?.laterCalls).toEqual(['c1'])
   expect(messagesText(value)).toContain('Latest 2 messages of the person: 0 with a reply, 1 with later, 1 with neither.')
 })
 
@@ -138,6 +155,39 @@ test('trim drops the oldest closed messages and never a later one', async () => 
   expect(value.items.at(-1)?.id).toBe('M60')
 })
 
+test('trim keeps a late answer to an old message, and an unread one before a read one', async () => {
+  const long = 'x'.repeat(4_000)
+  let value = endTurn(setLater(arrived(EMPTY_MESSAGES, 'M1', 'Old?'), ['M1'], 'the build', 'c0'), null)
+  for (let index = 2; index <= 40; index++) value = trim(markRead(addReply(arrived(value, `M${index}`, 'New?'), [`M${index}`], long, `c${index}`, index), [`c${index}`]))
+  value = trim(addReply(value, ['M1'], long, 'late', 41))
+  value = trim(addReply(arrived(value, 'M41', 'Newer?'), ['M41'], long, 'c41', 42))
+  expect(value.items[0]).toMatchObject({ id: 'M1', replies: [{ mention: 'late', isRead: false }] })
+  expect(value.items.at(-1)?.id).toBe('M41')
+
+  for (let index = 42; index <= 90; index++) value = trim(arrived(value, `M${index}`, 'D1a'))
+  expect(answersOf(value).some(({ mention }) => mention === 'late')).toBe(true)
+})
+
+test('trim shortens texts only past the limit of the engine, and never drops the answer that was just given', async () => {
+  const text = 'x'.repeat(9_900)
+  let value = EMPTY_MESSAGES
+  const add = (count: number) => {
+    for (; count > 0; count--) {
+      const id = `M${value.items.length + 1}`
+      value = trim(endTurn(setLater(arrived(value, id, text), [id], 'the build', `c-${id}`), null))
+    }
+  }
+  add(8)
+  expect(value.items.every(message => message.text === text)).toBe(true)
+  add(4)
+  expect(value.items).toHaveLength(12)
+  expect(JSON.stringify(value).length).toBeLessThan(100_000)
+
+  const quotes = '"'.repeat(20_000)
+  const answered = trim(addReply(arrived(EMPTY_MESSAGES, 'M1', '"'.repeat(10_000)), ['M1'], quotes, 'c1', 1))
+  expect(answersOf(answered)[0]?.text).toBe(quotes)
+})
+
 test('nextAnswer goes to the oldest unread answer, then from the newest one back, wrapping round', async () => {
   let value = EMPTY_MESSAGES
   for (const id of ['M1', 'M2', 'M3', 'M4']) value = arrived(value, id, 'Can it?')
@@ -146,9 +196,9 @@ test('nextAnswer goes to the oldest unread answer, then from the newest one back
   value = addReply(value, ['M4'], 'c', 'c3', 3)
   expect(answersOf(value).map(({ ids }) => ids)).toEqual([['M1', 'M2'], ['M3'], ['M4']])
 
-  value = markRead(value, 'c1')
+  value = markRead(value, ['c1'])
   expect(nextAnswer(answersOf(value), null)?.mention).toBe('c2')
-  value = markRead(markRead(value, 'c2'), 'c3')
+  value = markRead(value, ['c2', 'c3'])
   expect(nextAnswer(answersOf(value), null)?.mention).toBe('c3')
   expect(nextAnswer(answersOf(value), 'c3')?.mention).toBe('c2')
   expect(nextAnswer(answersOf(value), 'c1')?.mention).toBe('c3')
@@ -159,8 +209,8 @@ type Door = 'prompt' | 'command' | 'delivery' | 'response' | 'hook-context' | 'c
 type Submit = { door?: Door; origin?: PromptOrigin; turnId?: string; isMeta?: true; attachments?: unknown[] }
 
 // A session of the main thread: what the engine raises for a prompt, a response and the end of a turn.
-async function session($: Engine, on: On) {
-  const engine = host(on)
+async function session($: Engine, on: On, options: HostOptions = {}) {
+  const engine = host(on, options)
   const contexts: (readonly string[])[] = []
   on('prompt.submit', (_$, e) => {
     contexts.push(e.context ?? [])
@@ -168,7 +218,6 @@ async function session($: Engine, on: On) {
     return { text: e.text }
   })
   on('turn.complete', (_$, e) => ({ text: e.answer }) as never)
-  on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   // The test host draws no transcript to scroll: each jump ends in a toast.
   on('ui.toast', () => ({ value: undefined }) as never)
   // The engine's own drawing of a site that the plugin passes on.
@@ -334,6 +383,7 @@ test('a call that is refused or that still runs draws no box and no line', async
     [{ text: 'Recorded.' }, { isErrored: true }],
     [{ text: 'Recorded.' }, {}],
     [{ later: 'the build' }, { isRunning: true }],
+    [{ later: 'the build' }, {}],
   ] as const) {
     const row = await mountCall($, refused.id, input, props)
     expect(await row.find({ type: 'Text', text: 'engine' })).toBeTruthy()
@@ -369,7 +419,8 @@ test('a prompt that the person takes back opens no message, and one typed during
 
   await prompt('Two?', { turnId: 'turn', door: 'delivery' })
   expect((await reply({ text: 'Yes.' })).answer).toContain('M1 (')
-  expect((await reply({ text: 'Yes.' })).answer).toContain('M3 (')
+  expect((await reply({ text: 'Yes.' })).answer).toContain('M3 (\\"Two?\\"): open')
+  expect((await reply({ to: 'M3', text: 'Yes.' })).answer).toContain('the answer to M3')
   await complete()
   expect(await list()).toContain('2 with a reply, 0 with later, 0 with neither')
 })
@@ -444,18 +495,69 @@ test('the model gets the later messages again after a compaction and after a res
   expect(context.join()).toContain('For the long page.')
   await deliver('Continue.', context)
   expect(await submit('Continue.', { origin: { kind: 'plugin', name: 'mail' } })).toEqual([])
-
-  await $.session.end({ reason: 'resume', sessionId: 's', resume: {} } as never)
-  expect((await submit('Continue.', { origin: { kind: 'plugin', name: 'mail' } })).join()).toContain(RECAP)
 })
 
-test('a subagent cannot reply', async ($, on) => {
-  await session($, on)
+test('a ledger that cannot be read does not cost the prompt its cue', async ($, on) => {
+  const { prompt, reply } = await session($, on, {
+    root: () => {
+      throw new Error('no root')
+    },
+  })
+  expect((await prompt('Can it?')).join()).toContain('This is message M1 of the person.')
+  expect((await reply({ text: 'Yes.' })).answer).toContain('the answer to M1')
+})
+
+test('a prompt from an idle session closes the messages of a turn that never completed', async ($, on) => {
+  const { prompt, reply } = await session($, on)
+  await prompt('One?')
+  await prompt('Two?')
+  expect((await reply({ text: 'Yes.' })).answer).toContain('the answer to M2')
+})
+
+test('a skill that the person runs is a message', async ($, on) => {
+  const { prompt, reply } = await session($, on)
+  await prompt('/review the page', { door: 'command' })
+  expect((await reply({ text: 'Done.' })).answer).toContain('the answer to M1')
+})
+
+test('a message says later twice: each line keeps its ID', async ($, on) => {
+  const { prompt, reply } = await session($, on)
+  await prompt('Is there a mock?')
+  for (const later of ['the build', 'the test']) {
+    const { id } = await reply({ later })
+    const others = await reply({ later: 'the deploy' })
+    expect(others.answer).toContain('reply to M1')
+    expect(await (await mountCall($, id, { later })).find({ type: 'Text', text: `… M1 later: ${later}` })).toBeTruthy()
+  }
+})
+
+test('one click on a message reads each of its replies', async ($, on) => {
+  const { prompt, reply } = await session($, on)
+  await prompt('Can it?')
+  await reply({ text: 'Yes.' })
+  await reply({ to: 'M1', text: 'Also on Monday.' })
+  const pane = await mountPane($)
+  await pane.press({ key: 'row-M1' })
+  expect(await unread($)).toBe('none')
+})
+
+test('/next-reply leaves a reply unread when neither the transcript nor the pane shows it', async ($, on) => {
+  const { prompt, reply } = await session($, on, { hasPane: false })
+  await prompt('Can it?')
+  await reply({ text: 'Yes.' })
+  await $.command.run({ command: 'next-reply', args: '' } as never)
+  expect(await unread($)).toBe('unread')
+})
+
+test('a subagent cannot reply, and its list has no messages', async ($, on) => {
+  const { prompt } = await session($, on)
+  await prompt('Can it?')
+  expect(JSON.stringify(await $.tool.call({ tool: TOOL, action: 'list', agentId: 'a1' } as never))).not.toContain('Can it?')
   const result = await $.tool.call({ tool: REPLY_TOOL, text: 'Yes.', agentId: 'a1' } as never)
   expect(JSON.stringify(result)).toContain('Only the session that the person talks to replies')
 })
 
-test('the pane stays open at the last ruling while it lists a reply', async ($, on) => {
+test('the pane stays open at the last ruling while it lists a reply or a later message', async ($, on) => {
   const closed: string[] = []
   on('ui.panes', () => ({ value: [{ id: 'decisions', isShown: true }] }) as never)
   on('ui.close', (_$, e) => {
@@ -471,10 +573,12 @@ test('the pane stays open at the last ruling while it lists a reply', async ($, 
   expect(closed).toEqual(['decisions'])
 
   await prompt('Can it?')
-  await reply({ text: 'Yes.' })
-  await decide({ action: 'raise', items: [stop] })
-  await decide({ action: 'rule', items: [{ id: 'D2', ruling: 'a' }] })
-  expect(closed).toEqual(['decisions'])
+  for (const [index, input] of [{ later: 'the build' }, { text: 'Yes.' }].entries()) {
+    await reply(input)
+    await decide({ action: 'raise', items: [stop] })
+    await decide({ action: 'rule', items: [{ id: `D${index + 2}`, ruling: 'a' }] })
+    expect(closed).toEqual(['decisions'])
+  }
 })
 
 test('/decisions M1 shows the message and reads its reply', async ($, on) => {

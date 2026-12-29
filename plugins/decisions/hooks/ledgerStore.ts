@@ -9,8 +9,12 @@ import { readMessages } from './messageStore'
 // One store key a worktree: `ledger:<session root>`.
 export const STORE_PREFIX = 'ledger:'
 
-// The engine reads an atom only from a const of the file that uses it.
 const ledger = atom({ plugin: 'decisions', key: 'ledger' } as const, EMPTY_LEDGER)
+
+// The ledger as the pane shows it: `load` reads the stored one.
+export async function readLedger($: EngineInterface): Promise<Ledger> {
+  return read($, ledger)
+}
 
 export async function storeKey($: EngineInterface) {
   return STORE_PREFIX + (await $.session.root())
@@ -19,7 +23,7 @@ export async function storeKey($: EngineInterface) {
 const hasOpen = (value: Ledger) => value.decisions.some(decision => decision.status === 'open')
 
 async function setLedger($: EngineInterface, value: Ledger) {
-  const before = await read($, ledger)
+  const before = await readLedger($)
   await update($, ledger, () => value)
   // The ledger is stored: a pane that does not close must not refuse the call.
   await closeDonePane($, before, value).catch(() => undefined)

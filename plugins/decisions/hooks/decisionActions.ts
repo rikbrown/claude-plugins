@@ -55,10 +55,10 @@ async function send($: EngineInterface, call: Call, entries: LogEntry[], raised:
   return { ...written, isRefused }
 }
 
-export async function answerList($: EngineInterface, { epic: named, ...query }: ListQuery): Promise<Answer> {
+export async function answerList($: EngineInterface, { epic: named, ...query }: ListQuery, isSubagent: boolean): Promise<Answer> {
   const ledger = await load($)
   if (query.ids === null) {
-    const messages = query.before === null ? messagesText(await readMessages($)) : null
+    const messages = query.before === null && !isSubagent ? messagesText(await readMessages($)) : null
 
     return { result: [listText(ledger, query), ...(messages === null ? [] : [messages])].join('\n\n') }
   }

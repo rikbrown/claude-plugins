@@ -103,11 +103,11 @@ Claude often answers a question and then does several screens of other work, or 
 agent starts, so the answer is hard to find.
 
 - Each prompt that you write is a message with an ID (`M1`, `M2`, …), also one that you type while Claude works, and one
-  that runs a skill. The model sees the ID beside the prompt, with one sentence that asks for the `reply` tool. A
+  that runs a skill. The model sees the ID beside the prompt, with a cue that asks for the `reply` tool. A
   notification, a scheduled prompt, a prompt of another session and a prompt that a plugin submits are no messages.
 - Claude answers a message with the `reply` tool, from any turn of the session. `to` names the message, or several. With no
-  `to`, the reply goes to the message that started the turn; else to the only open one; else, in a turn that you did not
-  start, to the only one with `later`. In each other case the tool refuses, and lists the messages that it can take.
+  `to`, the reply goes to the message that started the turn. In a turn that you did not start, it goes to the only open
+  message, else to the only one with `later`. In each other case the tool refuses, and lists the messages that it can take.
 - The transcript draws a reply between two cyan rules, as bright text on a dark teal background, with no side borders or
   padding, so a copied line holds only its text. The top rule names the ID and the first line of your message. Headings,
   lists, and bold, code and links in a line are drawn. Code blocks and tables draw as markdown. Italics and nested
@@ -126,7 +126,7 @@ agent starts, so the answer is hard to find.
 - The pane lists the latest 30 messages of the session under **Replies**. Click a row to jump to the reply and to show or
   hide its text. `/decisions M7` does the same.
 - `ctrl+x r`, or `/next-reply`, jumps to the oldest unread reply. With none unread, it jumps to the newest reply, then
-  to each older one in turn, and wraps round. The hint line under the prompt shows `↳ ctrl+x r`, cyan while a reply is
+  to each older one in turn, and wraps round. If the transcript cannot jump to the reply, the pane shows it. The hint line under the prompt shows `↳ ctrl+x r`, cyan while a reply is
   unread; a click does the same. Claude Code gives a plugin no keybinding action of its own, so the button borrows
   `diff:nextFile`, which only the diff dialog handles. Bind the chord under `Global` in `~/.claude/keybindings.json`:
   `"ctrl+x r": "diff:nextFile"`. While the diff dialog is open, the chord goes to the next file there.
@@ -161,10 +161,11 @@ Pick **user** scope.
   starts with none. Those of version 0.4.0 are not kept. A reply from a subagent is refused.
 - The tool cannot tell an answer from an acknowledgement or a progress note. The counts of `list` show how Claude uses it.
 - Text that another program types into the terminal counts as yours.
-- The plugin keeps about 50,000 characters of closed messages and replies, and at most 10,000 of one message. A reply that
-  it dropped has no box: the transcript shows the tool call.
+- The plugin keeps at most 10,000 characters of one message, and about 50,000 of all messages that wait on no answer. It
+  drops those with a read reply or none first, the oldest first. A reply that it dropped has no box: the transcript shows
+  the tool call. Only when more than about 90,000 characters are left does it cut the longest texts.
 - The dim text needs the rows from the time that the mod is loaded: the text of a turn that runs while the mod loads or
-  reloads stays bright.
+  reloads stays bright. A reply at the bottom of the screen at a reload or a restart stays unread until you jump to it.
 - The tool cannot know whether a clause is true. The digest shows each stop with its clause and its reason, and counts the
   raises of the epic by clause.
 - The search at a raise matches `#12` of two repositories, and shows 5 cards at most. Two machines that raise at the same

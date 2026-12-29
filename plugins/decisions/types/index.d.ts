@@ -117,20 +117,23 @@ export type Message = {
   state: 'open' | 'later' | 'closed'
   // What the answer waits on. Null in each other state.
   waitsOn: string | null
-  // The row a jump reveals while it has no reply: its own, the call that made it `later`, or the last text of its turn.
+  // The tool_use_ids of the calls that gave it `later`, oldest first.
+  laterCalls: string[]
+  // The row a jump reveals while it has no reply: its own, then the last text of its turn.
   row: string | null
   replies: Reply[]
 }
 
-// `next` is the number of the next ID. `starters`: the messages that started the turn that runs now. The list keeps the
-// newest messages, and each open or later one.
+// `next` is the number of the next ID. `starters`: the messages that started the turn that runs now.
 export type Messages = { next: number; starters: string[]; items: Message[] }
 
 declare module 'claude-code' {
   interface PluginState {
     decisions: {
       ledger: Ledger
-      messages: Messages
+      messages: Shaped<Messages>
+      // The prompts of the person that did not reach the model yet, by message ID. One that they take back never does.
+      waiting: Record<string, string>
       // By `messageKey` of the message id: true for a main-thread text block that a tool call followed in the same
       // turn. Drawn dim.
       isNarration: StateFamily<boolean>

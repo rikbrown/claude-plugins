@@ -1,10 +1,11 @@
 import { atom, memberOf, read, update } from 'claude-code'
 import type { EngineInterface, On, PromptOrigin } from 'claude-code'
 
+import { ROUTING } from '../log/contract.ts'
 import { MARKS, REPLY_COLOR } from './constants'
 import { load } from './ledgerStore'
 import { changeMessages, readMessages } from './messageStore'
-import { jumpToNextReply } from './navigation'
+import { forgetPlace, jumpToNextReply } from './navigation'
 import {
   RECAP,
   addReply,
@@ -25,7 +26,6 @@ import {
   textOf,
   trackRow,
 } from './replies'
-import type { Pending } from './replies'
 import { segments } from './replyText'
 import { truncate } from './text'
 
@@ -41,6 +41,7 @@ const REPLY_CODE = '#7fe0ea'
 
 // The engine reads an atom only from a const of the file that uses it.
 const isNarration = atom({ plugin: 'decisions', key: 'isNarration' } as const, false)
+const waiting = atom({ plugin: 'decisions', key: 'waiting' } as const, {})
 
 // The kinds of prompt that a person writes: at the terminal, on a phone or the web, in the app that hosts the session,
 // and from Slack. A notification, a schedule, another session and a plugin have other kinds.
@@ -90,42 +91,54 @@ const replyBox = (
   )
 }
 
-export function registerReplyHooks(on: On) {
-  // Of the main thread, and lost at a reload: the text then stays bright, and a reply stays unread.
-  // The text blocks that no tool call follows yet.
-  let pending: Pending[] = []
-  // The prompts that did not reach the model yet, by message ID. One that the person takes back never does.
-  const waiting = new Map<string, string>()
+// What the hooks follow of the main thread. A reload loses it: a text then stays bright, and a reply stays unread.
+type Thread = {
+  pending: string[]
   // The last row that can be a message of the person: its cue follows it.
-  let lastPrompt: { uuid: string; isStarter: boolean } | null = null
+  lastPrompt: { uuid: string; isStarter: boolean } | null
   // Whether the model's context can miss the messages that have `later`.
-  let isRecapDue = true
-  let lastCall: string | null = null
+  isRecapDue: boolean
+  lastCall: string | null
   // The reply at the bottom of the transcript as the person types, and the length of the text below it.
-  let bottom: string | null = null
-  let closing = 0
+  bottom: string | null
+  closing: number
+}
+const newThread = (): Thread => ({ pending: [], lastPrompt: null, isRecapDue: true, lastCall: null, bottom: null, closing: 0 })
 
-  // A failed reload keeps the ledger that the pane shows and never stops the prompt.
+async function closeTurn($: EngineInterface, row: string | null) {
+  const { starters, items } = await readMessages($)
+  if (starters.length > 0 || items.some(({ state }) => state === 'open')) await changeMessages($, messages => endTurn(messages, row))
+}
+
+const refuse = (reason: string) => ({ deny: `${reason}\n\n${ROUTING}` })
+
+export function registerReplyHooks(on: On) {
+  let thread = newThread()
+
   on('prompt.submit', async ($, e, next) => {
     const context = [...(e.context ?? [])]
+    const isIdle = e.turnId === undefined
+    // A turn that the process did not live to complete left its messages open.
+    if (isIdle) await closeTurn($, null)
     if (!e.isMeta && PERSON_ORIGINS.includes(e.origin.kind)) {
-      const seen = e.turnId === undefined ? bottom : null
+      const seen = isIdle && thread.bottom !== null ? [thread.bottom] : []
       const text = e.text.trim() === '' ? '(an attachment)' : e.text
       let id = ''
       await changeMessages($, messages => {
         id = `M${messages.next}`
 
-        return { ...(seen === null ? messages : markRead(messages, seen)), next: messages.next + 1 }
+        return { ...markRead(messages, seen), next: messages.next + 1 }
       })
-      waiting.set(id, text)
+      await update($, waiting, prompts => ({ ...prompts, [id]: text }))
       context.push(cueText(id, text))
     }
-    if (isRecapDue) {
+    if (thread.isRecapDue) {
       const recap = recapText(await readMessages($))
-      if (recap === null) isRecapDue = false
+      if (recap === null) thread.isRecapDue = false
       else context.push(recap)
     }
-    await load($)
+    // A failed read keeps the ledger that the pane shows.
+    await load($).catch(() => undefined)
 
     return next(context.length === 0 ? e : { ...e, context })
   }).catch(($, e, next) => next(e))
@@ -137,30 +150,31 @@ export function registerReplyHooks(on: On) {
     const { content } = e.message
     const text = textOf(content)
 
-    if (door === 'prompt' || door === 'command' || door === 'delivery') lastPrompt = { uuid, isStarter: door !== 'delivery' }
-    if (door === 'prompt' || door === 'command') bottom = null
-    if (door === 'compaction') isRecapDue = true
+    if (door === 'prompt' || door === 'command' || door === 'delivery') thread.lastPrompt = { uuid, isStarter: door !== 'delivery' }
+    if (door === 'prompt' || door === 'command' || door === 'delivery' || door === 'compaction') thread.bottom = null
+    if (door === 'compaction') thread.isRecapDue = true
     // The cue of a message is in the transcript only when the message reached the model.
     if (door === 'hook-context') {
-      if (text.includes(RECAP)) isRecapDue = false
-      for (const [id, prompt] of waiting) {
+      const { lastPrompt } = thread
+      if (text.includes(RECAP)) thread.isRecapDue = false
+      for (const [id, prompt] of Object.entries(await read($, waiting))) {
         if (!text.includes(cueMark(id))) continue
-        waiting.delete(id)
         const at = await $.clock.now()
         await changeMessages($, messages =>
           arrive(messages, { id, text: prompt, row: lastPrompt?.uuid ?? null, isStarter: lastPrompt?.isStarter ?? true, at }),
         )
+        await update($, waiting, ({ [id]: _arrived, ...rest }) => rest)
       }
     }
     if (door === 'response') {
       const call = content.findLast(block => block.type === 'tool_use')
-      if (call) lastCall = String(call.id)
-      closing += text.length
-      if (call || closing > CLOSING_MAX) bottom = null
+      if (call) thread.lastCall = String(call.id)
+      thread.closing += text.length
+      if (call || thread.closing > CLOSING_MAX) thread.bottom = null
     }
 
-    const tracked = trackRow(pending, { uuid, door, content })
-    pending = tracked.pending
+    const tracked = trackRow(thread.pending, { uuid, door, content })
+    thread.pending = tracked.pending
     for (const row of tracked.narration) {
       await update($, memberOf(isNarration, { requestId: messageKey(row) }), () => true)
     }
@@ -170,33 +184,32 @@ export function registerReplyHooks(on: On) {
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
-    const last = pending.at(-1)?.uuid ?? null
-    pending = []
-    const { starters, items } = await readMessages($)
-    if (starters.length > 0 || items.some(({ state }) => state === 'open')) await changeMessages($, messages => endTurn(messages, last))
+    const last = thread.pending.at(-1) ?? null
+    thread.pending = []
+    await closeTurn($, last)
 
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  // `/clear` and a resume inside the process go on with another conversation, and start no session.
-  on('session.end', ($, e, next) => {
-    pending = []
-    waiting.clear()
-    lastPrompt = null
-    isRecapDue = true
-    bottom = null
+  // A resume, `/clear`, a fork or a rewind goes on with another conversation in the same process.
+  on('session.load', async ($, e, next) => {
+    const loaded = await next(e)
+    if (loaded.skip !== undefined) return loaded
+    thread = newThread()
+    await update($, waiting, () => ({}))
+    await forgetPlace($)
 
-    return next(e)
-  })
+    return loaded
+  }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: REPLY_TOOL }, async ($, e) => {
     if (e.agentId !== undefined) {
       return { deny: 'Only the session that the person talks to replies to them. Put the answer in your report.' }
     }
     const input = parseReply(e as unknown as Record<string, unknown>)
-    if ('error' in input) return { deny: input.error }
+    if ('error' in input) return refuse(input.error)
     const targets = resolveTo(await readMessages($), input.to)
-    if ('error' in targets) return { deny: targets.error }
+    if ('error' in targets) return refuse(targets.error)
     const ids = targets.map(({ id }) => id)
     const mention = e.tool_use_id
     if ('later' in input) {
@@ -206,9 +219,9 @@ export function registerReplyHooks(on: On) {
     }
     const at = await $.clock.now()
     await changeMessages($, messages => addReply(messages, ids, input.text, mention, at))
-    if (lastCall === mention) {
-      bottom = mention
-      closing = 0
+    if (thread.lastCall === mention) {
+      thread.bottom = mention
+      thread.closing = 0
     }
 
     return { result: repliedText(targets) }
@@ -240,7 +253,7 @@ export function registerReplyHooks(on: On) {
     )
   })
 
-  // A box only for a reply that is recorded: a call that is refused, or that still runs, keeps the engine's own row.
+  // Draws only what is recorded: a call that is refused, or that still runs, keeps the engine's own row.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.props.tool !== REPLY_TOOL || e.props.isErrored) return next(e)
     const mention = e.props.tool_use_id
@@ -251,13 +264,12 @@ export function registerReplyHooks(on: On) {
 
       return replyBox($.ui.resolve(e), e.viewport?.columns, answer.ids.join(' '), firstLine(question?.text ?? ''), answer.text)
     }
-    const input = parseReply((e.props.input ?? {}) as Record<string, unknown>)
-    if (e.props.isRunning || e.props.isInterrupted || !('later' in input)) return next(e)
+    const later = messages.items.filter(({ laterCalls }) => laterCalls.includes(mention))
+    if (later.length === 0) return next(e)
     const { Text } = $.ui.resolve(e)
-    const marked = messages.items.filter(({ row }) => row === mention).map(({ id }) => id)
-    const ids = marked.length > 0 ? marked : input.to
+    const { later: line } = e.props.input as { later: string }
 
-    return <Text dimColor>{[MARKS.later, ...ids, `later: ${input.later}`].join(' ')}</Text>
+    return <Text dimColor>{[MARKS.later, ...later.map(({ id }) => id), `later: ${line.trim()}`].join(' ')}</Text>
   })
 
   // Text that a tool call followed in the same turn: drawn dim, so that replies and the text that ends a turn stand out.

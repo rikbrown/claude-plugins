@@ -55,11 +55,11 @@ function memoryStore(on: On, stored: Record<string, unknown>) {
   }
 }
 
-type Options = { answer?: (command: Command) => Answer | Promise<Answer>; stored?: Record<string, unknown>; root?: () => string; hasPane?: boolean }
+export type HostOptions = { answer?: (command: Command) => Answer | Promise<Answer>; stored?: Record<string, unknown>; root?: () => string; hasPane?: boolean }
 
 // The engine beneath the plugin. `opened`: each pane that opened. `commands`: each run of `decisions-log`, oldest
 // first. Its answer is the one that `answer` gives, or success.
-export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane = true }: Options = {}) {
+export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane = true }: HostOptions = {}) {
   const commands: Command[] = []
   const opened: string[] = []
   const store = memoryStore(on, stored)

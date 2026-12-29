@@ -6,10 +6,11 @@ import type { Decision, DecisionOption, Message } from '../types'
 import { cardText } from './cardText'
 import { LIVE_COLOR, MARKS, PANE, REPLY_COLOR } from './constants'
 import { TOOL } from './decisionHooks'
-import { EMPTY_LEDGER, clauseText, groupDecisions, openInOrder, optionName, parseDecisionId, parseRequest, recommendationText } from './ledger'
+import { clauseText, groupDecisions, openInOrder, optionName, parseDecisionId, parseRequest, recommendationText } from './ledger'
+import { readLedger } from './ledgerStore'
 import { changeMessages, readMessages } from './messageStore'
-import { jump, jumpToMessage, show, showReplies, toast } from './navigation'
-import { answerable, answersOf, dismiss, firstLine, laterNote } from './replies'
+import { jump, jumpToMessage, readExpanded, show, showReplies, toast, toggleExpanded } from './navigation'
+import { answerable, answersOf, dismiss, firstLine, laterNote, statusOf } from './replies'
 import { truncate } from './text'
 
 const PANE_PAD_X = 1
@@ -35,8 +36,6 @@ type PaneRow = {
 }
 
 // The engine reads an atom only from a const of the file that uses it.
-const ledger = atom({ plugin: 'decisions', key: 'ledger' } as const, EMPTY_LEDGER)
-const expanded = atom({ plugin: 'decisions', key: 'expanded' } as const, null)
 const showClosed = atom({ plugin: 'decisions', key: 'showClosed' } as const, false)
 
 export function registerDecisionViews(on: On) {
@@ -57,7 +56,7 @@ export function registerDecisionViews(on: On) {
         </Box>
       )
     }
-    const value = await read($, ledger)
+    const value = await readLedger($)
     const raised = value.decisions.filter(decision => decision.mentions[0] === e.props.tool_use_id)
 
     const card = (item: CardItem, index: number) => {
@@ -121,7 +120,7 @@ export function registerDecisionViews(on: On) {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const [value, messages] = await Promise.all([read($, ledger), readMessages($)])
+    const [value, messages] = await Promise.all([readLedger($), readMessages($)])
     const open = openInOrder(value)
     const unread = answersOf(messages).filter(answer => !answer.isRead)
     if (e.props.hasSurvey || (open.length === 0 && unread.length === 0)) return next(e)
@@ -156,10 +155,10 @@ export function registerDecisionViews(on: On) {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Markdown, Text } = $.ui.resolve(e)
     const [value, messages, now, shown, isClosedShown] = await Promise.all([
-      read($, ledger),
+      readLedger($),
       readMessages($),
       $.clock.now(),
-      read($, expanded),
+      readExpanded($),
       read($, showClosed),
     ])
     const width = Math.max(10, e.props.bodyColumns - 2 * PANE_PAD_X)
@@ -184,7 +183,7 @@ export function registerDecisionViews(on: On) {
           key={`row-${id}`}
           plain
           onPress={async () => {
-            await update($, expanded, open => (open === id ? null : id))
+            await toggleExpanded($, id)
             toast($, await press())
           }}
         >
@@ -214,8 +213,8 @@ export function registerDecisionViews(on: On) {
     const messageDetail = ({ id, text, state, waitsOn, replies }: Message) => (
       <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
         {state === 'later' || replies.length === 0 ? <Markdown text={text} /> : null}
-        {replies.map(reply => (
-          <Box marginTop={1}>
+        {replies.map((reply, index) => (
+          <Box marginTop={index > 0 || state === 'later' ? 1 : 0}>
             <Markdown text={reply.text} />
           </Box>
         ))}
@@ -234,7 +233,7 @@ export function registerDecisionViews(on: On) {
         mark: isLater ? MARKS.later : replies.length > 0 ? MARKS.reply : MARKS.none,
         title: firstLine(text),
         isBright: isLater || replies.some(({ isRead }) => !isRead),
-        color: REPLY_COLOR,
+        ...(isLater || replies.length > 0 ? { color: REPLY_COLOR } : {}),
         note: isLater ? laterNote(message, now) : null,
         press: () => jumpToMessage($, message),
         detail: () => messageDetail(message),
@@ -243,7 +242,7 @@ export function registerDecisionViews(on: On) {
     const newestFirst = [...asked].reverse()
     const isLater = ({ state }: Message) => state === 'later'
     const messageRows = [...newestFirst.filter(isLater), ...newestFirst.filter(message => !isLater(message))].map(messageRow)
-    const replied = asked.filter(({ replies }) => replies.length > 0)
+    const replied = asked.filter(message => statusOf(message) === 'replied')
 
     const decisionDetail = (decision: Decision) => (
       <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
