@@ -3,10 +3,13 @@ import type { Engine } from 'claude-code/testing'
 import type { On, RenderPropsOf } from 'claude-code'
 
 import { EMPTY_LOOKS, markLookRead, mergeLooks, unreadCount } from '../hooks/looks'
+import { DESCRIPTION, REPLY_DESCRIPTION } from '../hooks/tools'
 import type { Look } from '../types'
 import { EPIC, KEY, TOOL, host, missingShare, start } from './host'
 
 const SURFACES = ['terminal', 'desktop'] as const
+// Claude Code cuts a longer tool description (2.1.352).
+const DESCRIPTION_MAX = 4096
 const HOUR_MS = 60 * 60 * 1000
 
 const line = { did: 'Kept the short label', why: 'It fits on a phone', other: 'The long label', undo: 'Revert #12', ref: '#12', kind: 'naming', visible: false }
@@ -37,6 +40,10 @@ const paneOf = ($: Engine, surface: (typeof SURFACES)[number]) =>
   })
 const bandOf = ($: Engine, surface: (typeof SURFACES)[number]) =>
   $.ui.mount({ plugin: 'decisions', surface, component: 'AbovePrompt', props: { hasSurvey: false } as unknown as RenderPropsOf['AbovePrompt'] })
+
+test('the model gets the full description of each tool', () => {
+  for (const text of [DESCRIPTION, REPLY_DESCRIPTION]) expect(text.length).toBeLessThanOrEqual(DESCRIPTION_MAX)
+})
 
 test('mergeLooks keeps a line read that the person read while the log was read', () => {
   const first = mergeLooks({ ...EMPTY_LOOKS, epic: EPIC }, { count: 5, lines: [look(3), look(2)] })
