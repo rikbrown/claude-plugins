@@ -1,0 +1,38 @@
+{
+  "name": "session-swap",
+  "displayName": "Session Swap",
+  "version": "0.1.0",
+  "description": "Keeps session transcripts small: refuses Write and NotebookEdit on large files in the directories you name, and tells Claude to use Edit or the shell",
+  "author": {
+    "name": "Rik Brown",
+    "url": "https://github.com/rikbrown"
+  },
+  "homepage": "https://github.com/rikbrown/claude-plugins/blob/main/plugins/session-swap/README.md",
+  "repository": "https://github.com/rikbrown/claude-plugins",
+  "license": "MIT",
+  "keywords": [
+    "transcript",
+    "memory",
+    "sessions",
+    "write",
+    "mod"
+  ],
+  "userConfig": {
+    "maxKilobytes": {
+      "type": "number",
+      "title": "Largest file to rewrite (KB)",
+      "description": "Write and NotebookEdit are refused on a larger file in a guarded directory.",
+      "default": 256,
+      "min": 1
+    },
+    "guardedDirectories": {
+      "type": "string",
+      "title": "Guarded directories",
+      "description": "Directories whose files the guard checks, with everything below them. ~ is your home directory.",
+      "multiple": true,
+      "default": [
+        "~/.shared"
+      ]
+    }
+  }
+}

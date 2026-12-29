@@ -70,6 +70,13 @@
       "keywords": ["sessions", "messages", "multi-machine", "mod"]
     },
     {
+      "name": "session-swap",
+      "source": "./plugins/session-swap",
+      "description": "Keeps session transcripts small: refuses Write and NotebookEdit on large files in the directories you name, and tells Claude to use Edit or the shell.",
+      "category": "productivity",
+      "keywords": ["transcript", "memory", "sessions", "write", "mod"]
+    },
+    {
       "name": "rikclaude-agents",
       "source": {
         "source": "git-subdir",
