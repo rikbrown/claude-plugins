@@ -440,7 +440,7 @@ test('the model gets the later messages again after a compaction and after a res
   const dropped = await submit('Continue.', { origin: { kind: 'plugin', name: 'mail' } })
   expect(dropped.join()).toContain(RECAP)
   const context = await submit('Continue.', { origin: { kind: 'plugin', name: 'mail' } })
-  expect(context.join()).toContain('M1, waits on: the web lead')
+  expect(context.join()).toContain('M1, later: the web lead')
   expect(context.join()).toContain('For the long page.')
   await deliver('Continue.', context)
   expect(await submit('Continue.', { origin: { kind: 'plugin', name: 'mail' } })).toEqual([])

@@ -219,7 +219,7 @@ export function registerDecisionViews(on: On) {
             <Markdown text={reply.text} />
           </Box>
         ))}
-        {state === 'later' ? <Text dimColor>Waits on: {waitsOn}</Text> : null}
+        {state === 'later' ? <Text dimColor>later: {waitsOn}</Text> : null}
         {state === 'later' ? (
           <Button key={`dismiss-${id}`} label="Dismiss: no answer needed" plain onPress={() => void changeMessages($, current => dismiss(current, id))} />
         ) : null}

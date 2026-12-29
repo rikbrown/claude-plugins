@@ -191,7 +191,7 @@ export const RECAP = 'These messages of the person still wait on an answer. Repl
 export function recapText(messages: Messages): string | null {
   const later = messages.items.filter(({ state }) => state === 'later')
 
-  return later.length === 0 ? null : [RECAP, ...later.map(({ id, waitsOn, text }) => `${id}, waits on: ${waitsOn}\n${text}`)].join('\n\n')
+  return later.length === 0 ? null : [RECAP, ...later.map(({ id, waitsOn, text }) => `${id}, later: ${waitsOn}\n${text}`)].join('\n\n')
 }
 
 // What `list` of the decisions tool says about the messages, or null when the session has none.
@@ -205,7 +205,7 @@ export function messagesText(messages: Messages): string | null {
 
   return [
     `Latest ${plural(all.length, 'message')} of the person: ${counts.join(', ')}${open.length > 0 ? `, ${open.length} open now` : ''}.`,
-    ...[...open, ...later, ...of('none')].map(message => `- ${quoted(message)}: ${message.waitsOn === null ? STATUS_WORDS[statusOf(message)] : `later, waits on: ${message.waitsOn}`}`),
+    ...[...open, ...later, ...of('none')].map(message => `- ${quoted(message)}: ${message.waitsOn === null ? STATUS_WORDS[statusOf(message)] : `later: ${message.waitsOn}`}`),
   ].join('\n')
 }
 
