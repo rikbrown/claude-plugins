@@ -78,8 +78,9 @@ export async function makePlan(session: RunningSession, { isOwnTurn }: { isOwnTu
       ? []
       : ['Its working directory is not the one it started in, so --resume does not find it.']),
   ]
+  const transcript = await stat(inspection.transcriptPath).catch(() => undefined)
+  if (transcript === undefined) reasons.push('It has no transcript yet, so there is nothing to compact.')
   if (reasons.length > 0) refuse(session, reasons)
-  const { size } = await stat(inspection.transcriptPath)
   return {
     session,
     process,
@@ -88,7 +89,7 @@ export async function makePlan(session: RunningSession, { isOwnTurn }: { isOwnTu
     program,
     flags,
     inspection,
-    transcriptBytes: size,
+    transcriptBytes: transcript!.size,
   }
 }
 
