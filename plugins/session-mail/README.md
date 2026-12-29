@@ -8,7 +8,7 @@ other machines, through a small hub that you run:
   message between two tool calls. A draft in the prompt box stays there.
 - Messages that arrive together enter as one prompt, with the full text in it, so the receiver makes no extra call to
   read them.
-- In an [Orca](https://www.onorca.dev) terminal, a shell command that would send Orca mail to one of these sessions is refused, and
+- In an [Orca](https://orca.dev) terminal, a shell command that would send Orca mail to one of these sessions is refused, and
   Claude learns the address for `SendMessage`.
 - If the other machine is asleep, the hub keeps the message for 7 days and delivers it when that session is back.
 
@@ -126,12 +126,16 @@ for `SendMessage`. For a reply, it finds the receiver in `orca orchestration inb
 This mail still goes through Orca:
 
 - mail to a terminal that the hub does not know, such as one with another agent, or where two sessions run;
-- the mail of a dispatched task: no `--to`, a receiver such as `run:`, `dispatch:`, `bot:` or `@group`, a `--run`,
-  `--task-id`, `--dispatch-id` or `--payload`, a type other than `status`, `question` and `handoff`, and a reply to
-  such a message;
+- the mail of a dispatched task: no `--to`, a receiver such as `run:`, `dispatch:`, `bot:` or `@group`, a flag that plain
+  mail does not have, such as `--task-id`, `--run` or `--thread-id`, a type other than `status`, `question` and
+  `handoff`, and a reply to such a message;
+- the mail of a subagent, or of a session without `SendMessage`;
 - a command that the mod cannot read, for example with the receiver in a shell variable, inside `bash -c` or in a script
   file;
 - each command while the hub or Orca does not answer within 2 seconds, or while the hub is older than 0.2.0.
+
+A dispatched worker that names its coordinator's terminal in `--to`, with no flag of the task, is refused too, because the
+command does not show the task. Orca's own instructions leave `--to` out.
 
 ### Other agents and scripts
 

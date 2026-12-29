@@ -23,8 +23,7 @@ test('finds a send and a reply in the ways that a shell can write them', async (
   ]) {
     expect(findOrcaMail(script)).toEqual(TO_BOB)
   }
-  expect(findOrcaMail("orca orchestration reply --id msg_1 --body 'it'\\''s done'")).toEqual([{ replyTo: 'msg_1', environment: undefined }])
-  expect(findOrcaMail('orca orchestration reply --id msg_1 --body x --environment local')).toEqual([{ replyTo: 'msg_1', environment: 'local' }])
+  expect(findOrcaMail("orca orchestration reply --id msg_1 --body 'it'\\''s done'")).toEqual([{ replyTo: 'msg_1' }])
   expect(findOrcaMail(`orca ${send}; orca ${send}`).length).toBe(2)
 })
 
@@ -32,11 +31,13 @@ test('leaves the mail of a dispatched task, other commands and quoted text alone
   for (const script of [
     'orca orchestration send --subject x --body y',
     ...['run:run_1', 'dispatch:d1', 'bot:helper', '@all', '"$TO"', 'orca_session_id:1'].map(to => `orca orchestration send --to ${to} --subject x`),
-    ...['--task-id t1', '--dispatch-id d1', '--run run_1', '--type worker_done', '--type escalation', '--type "$TYPE"', '--help'].map(
+    ...['--task-id t1', '--dispatch-id d1', '--run run_1', '--type worker_done', '--type escalation', '--type "$TYPE"', '--thread-id m1', '--phase build', '--retry-request r1', '--new-flag', '--help', '-h'].map(
       flag => `orca orchestration send --to ${BOB} --subject x ${flag}`,
     ),
     `orca orchestration check --terminal ${BOB}`,
     'orca orchestration reply --id "$ID" --body x',
+    'orca orchestration reply --id msg_1 --body x --run run_1',
+    `orca orchestration send --subject x --body "--to=${BOB}"`,
     `other orchestration send --to ${BOB}`,
     `echo "orca orchestration send --to ${BOB}"`,
     `cat > brief.md <<-EOF\n\torca orchestration send --to ${BOB}\n\tEOF`,

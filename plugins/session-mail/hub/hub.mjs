@@ -93,15 +93,14 @@ export function createHub({ dir, holdMs = HOLD_MS, now = Date.now }) {
   // A listener is one Claude Code process, and it has one mailbox. After /clear it goes on under a new session ID.
   // A process that resumes a session takes over the mail of the process that had it before, once that one is gone. A cut
   // connection alone does not show that: a live process is back within seconds.
-  function register({ machine, listener, id, name, terminal }) {
+  function register({ machine, listener, ...known }) {
     const key = keyOf(machine, listener)
     const session = sessions.get(key) ?? { machine, listener, mail: [] }
-    const known = { id, name, terminal: terminal ?? session.terminal }
     let isChanged = Object.entries(known).some(([field, value]) => session[field] !== value)
     Object.assign(session, known, { lastSeenAt: now(), isCut: false })
     sessions.set(key, session)
     for (const [otherKey, other] of sessions) {
-      if (other !== session && other.machine === machine && other.id === id && !isRecent(other)) {
+      if (other !== session && other.machine === machine && other.id === session.id && !isRecent(other)) {
         session.mail = [...other.mail, ...session.mail].sort((a, b) => a.at.localeCompare(b.at))
         sessions.delete(otherKey)
         isChanged = true

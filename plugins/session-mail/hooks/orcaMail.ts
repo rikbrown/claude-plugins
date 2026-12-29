@@ -1,36 +1,38 @@
 // isExact is false when the shell still has to expand the word.
 type Word = { text: string; isExact: boolean }
 
-export type OrcaMail = { to: string } | { replyTo: string; environment?: string }
+export type OrcaMail = { to: string } | { replyTo: string }
 
 export type OrcaMessage = { id: string; run_id?: string | null; from_handle?: string; type?: string; payload?: unknown }
 
 const ORCA = /(?:^|\/)orca(?:-dev|-ide)?$/
 const TERMINAL = /^term_[\w-]+$/
 const TALK = new Set(['status', 'question', 'handoff'])
-const TASK_FLAGS = ['--task-id', '--dispatch-id', '--payload', '--run', '--help', '--pairing-code']
+// The flags of plain mail. Any other one can make it the mail of a task, so a command that has one is left alone.
+const SWITCHES = new Set(['--interrupt', '--json', '--full'])
+const PLAIN_FLAGS = {
+  send: new Set(['--to', '--subject', '--body', '--body-file', '--type', '--priority', '--from', '--on', '--delivery']),
+  reply: new Set(['--id', '--body', '--body-file', '--from']),
+}
 const NO_RUN = 'run_unbound'
 
 export function findOrcaMail(script: string): OrcaMail[] {
   return readCommands(script).flatMap((words): OrcaMail[] => {
     const at = words.findIndex(({ text }, index) => index > 0 && text === 'orchestration' && isOrca(words[index - 1]))
     const verb = at > 0 ? words[at + 1]?.text : undefined
-    const flags = words.slice(at + 2).flatMap(splitFlag)
-    const has = (name: string) => flags.some(({ text }) => text === name)
-    const valueOf = (name: string) => flags[flags.findIndex(({ text }) => text === name) + 1]
-    if ((verb !== 'send' && verb !== 'reply') || TASK_FLAGS.some(has)) {
+    if (verb !== 'send' && verb !== 'reply') {
       return []
     }
-    if (verb === 'send') {
-      const to = has('--to') ? valueOf('--to') : undefined
-      const type = has('--type') ? valueOf('--type')?.text : 'status'
-
-      return to?.isExact && TERMINAL.test(to.text) && TALK.has(type ?? '') ? [{ to: to.text }] : []
+    const flags = readFlags(words.slice(at + 2), PLAIN_FLAGS[verb])
+    const receiver = flags?.get(verb === 'send' ? '--to' : '--id')
+    if (!flags || !receiver?.isExact) {
+      return []
     }
-    const id = has('--id') ? valueOf('--id') : undefined
-    const environment = has('--environment') ? valueOf('--environment') : undefined
+    if (verb === 'reply') {
+      return [{ replyTo: receiver.text }]
+    }
 
-    return id?.isExact && environment?.isExact !== false ? [{ replyTo: id.text, environment: environment?.text }] : []
+    return TERMINAL.test(receiver.text) && TALK.has(flags.get('--type')?.text ?? 'status') ? [{ to: receiver.text }] : []
   })
 }
 
@@ -41,10 +43,22 @@ export function talkSender(messages: readonly OrcaMessage[], id: string): string
   return isTalk && TERMINAL.test(message.from_handle ?? '') ? message.from_handle : undefined
 }
 
-function splitFlag(word: Word): Word[] {
-  const [, name, value = ''] = /^(--[a-z-]+)=(.*)$/s.exec(word.text) ?? []
+function readFlags(words: readonly Word[], known: ReadonlySet<string>): Map<string, Word> | undefined {
+  const flags = new Map<string, Word>()
+  for (let at = 0; at < words.length; at += 1) {
+    const word = words[at]
+    if (!word?.text.startsWith('-') || SWITCHES.has(word.text)) {
+      continue
+    }
+    const [, name = word.text, inline] = /^(--[a-z-]+)=(.*)$/s.exec(word.text) ?? []
+    const value = inline === undefined ? words[(at += 1)] : { ...word, text: inline }
+    if (!known.has(name) || !value) {
+      return undefined
+    }
+    flags.set(name, value)
+  }
 
-  return name ? [{ text: name, isExact: true }, { ...word, text: value }] : [word]
+  return flags
 }
 
 const isOrca = (word: Word | undefined): boolean =>
