@@ -8,6 +8,8 @@ other machines, through a small hub that you run:
   message between two tool calls. A draft in the prompt box stays there.
 - Messages that arrive together enter as one prompt, with the full text in it, so the receiver makes no extra call to
   read them.
+- In an [Orca](https://www.onorca.dev) terminal, a shell command that would send Orca mail to one of these sessions is refused, and
+  Claude learns the address for `SendMessage`.
 - If the other machine is asleep, the hub keeps the message for 7 days and delivers it when that session is back.
 
 It does not need Remote Control, so it also works with `ANTHROPIC_BASE_URL` set to a proxy.
@@ -113,6 +115,23 @@ Ask Claude in plain words: "tell the session on my laptop that the migration is 
 
 An address is `<machine>/<session name>`. The part in brackets is the start of the session ID. It is needed only when two
 sessions on a machine have the same name, and it still works after a session is renamed.
+
+### Sessions in Orca
+
+Orca has its own mail between terminals, and its mail can reach a Claude Code session late. Each session tells the hub
+its `ORCA_TERMINAL_HANDLE`. The mod then refuses `orca orchestration send --to term_…` and
+`orca orchestration reply --id …` when the receiver's terminal has a Claude Code session online, and names the address
+for `SendMessage`. For a reply, it finds the receiver in `orca orchestration inbox`, which marks no mail as read.
+
+This mail still goes through Orca:
+
+- mail to a terminal that the hub does not know, such as one with another agent, or where two sessions run;
+- the mail of a dispatched task: no `--to`, a receiver such as `run:`, `dispatch:`, `bot:` or `@group`, a `--run`,
+  `--task-id`, `--dispatch-id` or `--payload`, a type other than `status`, `question` and `handoff`, and a reply to
+  such a message;
+- a command that the mod cannot read, for example with the receiver in a shell variable, inside `bash -c` or in a script
+  file;
+- each command while the hub or Orca does not answer within 2 seconds, or while the hub is older than 0.2.0.
 
 ### Other agents and scripts
 

@@ -1,9 +1,12 @@
 import type { EngineInterface, HttpResponse, Register } from 'claude-code'
 
 import { type Mail, type Row, frameMail, listRows, parseSettings } from './mail'
+import { type OrcaMail, type OrcaMessage, findOrcaMail, talkSender } from './orcaMail'
 
 const POLL_TIMEOUT_MS = 65_000
 const CALL_TIMEOUT_MS = 15_000
+const GUARD_TIMEOUT_MS = 2_000
+const ORCA_INBOX_LIMIT = 1_000
 const UNCONFIGURED_WAIT_MS = 60_000
 const MAX_BACKOFF_MS = 30_000
 const FAILURES_BEFORE_NOTICE = 3
@@ -133,8 +136,9 @@ async function enterInbox($: EngineInterface): Promise<void> {
 async function pollOnce($: EngineInterface, hub: Hub): Promise<void> {
   const session = await $.session.id()
   const name = await sessionName($, session)
+  const terminal = await $.env.get('ORCA_TERMINAL_HANDLE')
   const reported = entered
-  const body = JSON.stringify({ listener, session, name, entered: reported, holding: inbox.map(mail => mail.id) })
+  const body = JSON.stringify({ listener, session, name, terminal, entered: reported, holding: inbox.map(mail => mail.id) })
   const response = await call($, hub, 'poll', { body, timeoutMs: POLL_TIMEOUT_MS })
   if (!response.ok) {
     throw new Error(response.status === 401 ? 'the hub refused the token' : `the hub answered ${response.status}`)
@@ -172,6 +176,42 @@ async function listen($: EngineInterface): Promise<void> {
       }
       await $.clock.sleep(backoff(failures))
     }
+  }
+}
+
+async function orcaReceiver($: EngineInterface, mail: OrcaMail): Promise<string | undefined> {
+  if ('to' in mail) {
+    return mail.to
+  }
+  // Only the environment names the program: this runs before the permission check of the command.
+  const orca = (await $.env.get('ORCA_CLI_COMMAND')) || ((await $.env.get('ORCA_TERMINAL_HANDLE')) ? 'orca' : undefined)
+  if (!orca) {
+    return undefined
+  }
+  const environment = mail.environment === undefined ? [] : ['--environment', mail.environment]
+  const inboxArgs = ['orchestration', 'inbox', '--limit', String(ORCA_INBOX_LIMIT), '--full', '--json', ...environment]
+  const { stdout } = await $.process.run([orca, ...inboxArgs], { timeoutMs: GUARD_TIMEOUT_MS })
+  const { result } = JSON.parse(stdout) as { result: { messages: OrcaMessage[] } }
+
+  return talkSender(result.messages, mail.replyTo)
+}
+
+async function refuseOrcaMail($: EngineInterface, mail: OrcaMail): Promise<string | undefined> {
+  try {
+    const [hub, terminal] = await Promise.all([readHub($), orcaReceiver($, mail)])
+    if (!hub || !terminal) {
+      return undefined
+    }
+    const response = await call($, hub, `terminals/${terminal}`, { timeoutMs: GUARD_TIMEOUT_MS })
+    const { address } = JSON.parse(response.text) as { address?: string }
+    if (!response.ok || !address) {
+      return undefined
+    }
+    const receiver = 'to' in mail ? terminal : `the sender of ${mail.replyTo}`
+
+    return `session-mail did not run this command: ${receiver} is a Claude Code session, and Orca mail can reach it late. Send the same text with SendMessage to "${address}".`
+  } catch {
+    return undefined
   }
 }
 
@@ -237,6 +277,16 @@ export const register: Register = on => {
 
     return { isDelivered: true }
   }).catch(() => ({ isDelivered: false, reason: 'Not sent: the session-mail plugin failed.' }))
+
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    if (!e.command.includes('orchestration')) {
+      return next(e)
+    }
+    const refusals = await Promise.all(findOrcaMail(e.command).map(mail => refuseOrcaMail($, mail)))
+    const deny = refusals.filter(refusal => refusal !== undefined).join('\n')
+
+    return deny ? { deny } : next(e)
+  }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'SendMessage' }, async ($, e, next) => {
     const out = await next(e)

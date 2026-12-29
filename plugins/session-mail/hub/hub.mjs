@@ -14,10 +14,12 @@ const MAX_TEXT = 100_000
 const MAX_BATCH = 200_000
 const MAX_BODY = 2 * 1024 * 1024
 const MAX_WAITING = 500
+const TERMINAL_ROUTE = 'GET /v1/terminals/'
 const MACHINE = /^[a-z0-9][a-z0-9-]{0,62}$/
 
 const sha256 = text => createHash('sha256').update(text).digest('hex')
 const isId = value => typeof value === 'string' && /^[0-9a-f-]{8,64}$/i.test(value)
+const isTerminal = value => typeof value === 'string' && /^term_[\w-]{1,100}$/.test(value)
 const setOf = value => new Set(Array.isArray(value) ? value : [])
 // Names stand in the frame of a message and in lists, so they have no line break, quote or tag.
 const clean = text => (typeof text === 'string' ? text : '').replace(/[\s\p{C}<>"]+/gu, ' ').trim()
@@ -91,11 +93,12 @@ export function createHub({ dir, holdMs = HOLD_MS, now = Date.now }) {
   // A listener is one Claude Code process, and it has one mailbox. After /clear it goes on under a new session ID.
   // A process that resumes a session takes over the mail of the process that had it before, once that one is gone. A cut
   // connection alone does not show that: a live process is back within seconds.
-  function register({ machine, listener, id, name }) {
+  function register({ machine, listener, id, name, terminal }) {
     const key = keyOf(machine, listener)
     const session = sessions.get(key) ?? { machine, listener, mail: [] }
-    let isChanged = session.id !== id || session.name !== name
-    Object.assign(session, { id, name, lastSeenAt: now(), isCut: false })
+    const known = { id, name, terminal: terminal ?? session.terminal }
+    let isChanged = Object.entries(known).some(([field, value]) => session[field] !== value)
+    Object.assign(session, known, { lastSeenAt: now(), isCut: false })
     sessions.set(key, session)
     for (const [otherKey, other] of sessions) {
       if (other !== session && other.machine === machine && other.id === id && !isRecent(other)) {
@@ -155,6 +158,13 @@ export function createHub({ dir, holdMs = HOLD_MS, now = Date.now }) {
         }
   }
 
+  // A process inherits the terminal of the one that started it, so two sessions can name one terminal.
+  function atTerminal(terminal) {
+    const addresses = new Set([...sessions.values()].filter(session => session.terminal === terminal && isOnline(session)).map(addressOf))
+
+    return addresses.size === 1 ? [...addresses][0] : undefined
+  }
+
   function send({ machine, to, from, id, listener, text }) {
     const slash = to.indexOf('/')
     const target = to.slice(0, slash)
@@ -181,8 +191,8 @@ export function createHub({ dir, holdMs = HOLD_MS, now = Date.now }) {
     return { status: 200, to: addressOf(session), isOnline: isOnline(session) }
   }
 
-  function poll({ machine, id, listener, name, entered, holding, res, answer }) {
-    const { session, isChanged } = register({ machine, listener, id, name })
+  function poll({ machine, id, listener, name, terminal, entered, holding, res, answer }) {
+    const { session, isChanged } = register({ machine, listener, id, name, terminal })
     if (drop(session, entered) || isChanged) {
       save()
     }
@@ -258,6 +268,11 @@ export function createHub({ dir, holdMs = HOLD_MS, now = Date.now }) {
 
       return answer(200, { machine, machines: machines.names(), sessions: rows }, rows.map(row => `${row.address}${row.isOnline ? '' : '  (away)'}`).join('\n'))
     }
+    if (route.startsWith(TERMINAL_ROUTE)) {
+      const address = atTerminal(route.slice(TERMINAL_ROUTE.length))
+
+      return answer(200, { address }, address ?? '')
+    }
     if (route === 'POST /v1/send') {
       const form = new URLSearchParams(await readBody(req))
       const field = name => form.get(name) ?? ''
@@ -268,12 +283,15 @@ export function createHub({ dir, holdMs = HOLD_MS, now = Date.now }) {
       return answer(status, sent, sent.reason ?? `sent to ${sent.to}${sent.isOnline ? '' : ', which is away'}`)
     }
     if (route === 'POST /v1/poll' || route === 'POST /v1/leave') {
-      const { session: id, listener, name, entered, holding } = parseObject(await readBody(req))
+      const { session: id, listener, name, terminal, entered, holding } = parseObject(await readBody(req))
       if (!isId(id) || !isId(listener)) {
         return answer(400, { code: 'bad-session', reason: 'No valid session and listener ID.' })
       }
       if (route === 'POST /v1/poll') {
-        return poll({ machine, id, listener, name: nameOf(name), entered: setOf(entered), holding: setOf(holding), res, answer })
+        return poll({
+          machine, id, listener, name: nameOf(name), terminal: isTerminal(terminal) ? terminal : undefined,
+          entered: setOf(entered), holding: setOf(holding), res, answer,
+        })
       }
       leave({ machine, id, listener, entered: setOf(entered) })
 
