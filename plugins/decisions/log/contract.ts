@@ -27,6 +27,15 @@ export const CLAUSE_TEST = [
   "Not a stop: a fix that restores what users already had, or an additive database change inside the feature's own schema.",
 ].join('\n')
 
+export const ROUTING = [
+  'Where each thing goes:',
+  '- A choice to which a clause applies: action "raise".',
+  '- A choice of your own: action "log".',
+  '- The answer to a question or a request of the person: the reply tool.',
+  '- A question about what the person wants: the last prose of the turn that their message started. Never a reply or a later line.',
+  'The tools cannot check what a text means: you do.',
+].join('\n')
+
 export const stopWords = (stop: Stop) => {
   const clause = CLAUSES.find(candidate => candidate.key === stop)
 
@@ -78,11 +87,17 @@ export const EPIC_HELP =
 export const isEpic = (value: unknown): value is string => typeof value === 'string' && EPIC.test(value)
 export const isEpicPart = (name: string) => PART.test(name)
 
-export function normaliseLineId(raw: string): string | null {
-  const match = /^\s*l(\d+)\s*$/i.exec(raw)
+// Reads the IDs of one letter, such as D3. `isBareAllowed`: a number with no letter is one too.
+export function parseId(prefix: string, isBareAllowed = false) {
+  const pattern = new RegExp(`^\\s*${prefix}${isBareAllowed ? '?' : ''}(\\d+)\\s*$`, 'i')
 
-  return match ? `L${Number(match[1])}` : null
+  return (raw: unknown): string | null => {
+    const match = typeof raw === 'string' ? pattern.exec(raw) : null
+
+    return match ? `${prefix}${Number(match[1])}` : null
+  }
 }
+export const parseLineId = parseId('L')
 
 // The text form of two facts of a card: a version that does not know the fields shows them too, because they are its text.
 const LIVE = 'LIVE:'
@@ -236,7 +251,7 @@ function parseStop(input: Record<string, unknown>, common: Common): StopEvent | 
 }
 
 function parseRuling({ line, ruling }: Record<string, unknown>, common: Common): LineRuling | { error: string } {
-  const id = typeof line === 'string' ? normaliseLineId(line) : null
+  const id = parseLineId(line)
   if (id === null) return { error: 'line must be an ID, such as L14.' }
   const error = textError('ruling', ruling)
 

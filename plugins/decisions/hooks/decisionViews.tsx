@@ -1,14 +1,15 @@
 import { atom, read, update } from 'claude-code'
 import type { On, RenderElement } from 'claude-code'
 
-import { holdsLine, isLive, isStop, normaliseLineId, splitBody, splitTitle } from '../log/contract.ts'
-import type { Decision, DecisionOption, Reply } from '../types'
+import { holdsLine, isLive, isStop, parseLineId, plural, splitBody, splitTitle } from '../log/contract.ts'
+import type { Decision, DecisionOption, Message } from '../types'
 import { cardText } from './cardText'
 import { LIVE_COLOR, MARKS, PANE, REPLY_COLOR } from './constants'
 import { TOOL } from './decisionHooks'
-import { EMPTY_LEDGER, clauseText, groupDecisions, normaliseId, openInOrder, optionName, parseRequest, recommendationText } from './ledger'
-import { jump, jumpToReply, show, showReplies, toast } from './navigation'
-import { EMPTY_REPLIES, replyTitle } from './replies'
+import { EMPTY_LEDGER, clauseText, groupDecisions, openInOrder, optionName, parseDecisionId, parseRequest, recommendationText } from './ledger'
+import { changeMessages, readMessages } from './messageStore'
+import { jump, jumpToMessage, show, showReplies, toast } from './navigation'
+import { answerable, answersOf, dismiss, firstLine, laterNote } from './replies'
 import { truncate } from './text'
 
 const PANE_PAD_X = 1
@@ -19,9 +20,22 @@ type CardItem = { [field in 'id' | 'title' | 'body' | 'recommendation' | 'ruling
 }
 const TITLE_COLOR = '#ffffff'
 
+// A row of the pane. `badge`: a word on `color` before the title. `note`: a line below the row while `detail` is hidden.
+// `press`: jumps to its row in the transcript, and returns what went wrong.
+type PaneRow = {
+  id: string
+  mark: string
+  title: string
+  isBright: boolean
+  color?: string
+  badge?: string
+  note?: string | null
+  press: () => Promise<string | null>
+  detail: () => RenderElement
+}
+
 // The engine reads an atom only from a const of the file that uses it.
 const ledger = atom({ plugin: 'decisions', key: 'ledger' } as const, EMPTY_LEDGER)
-const replies = atom({ plugin: 'decisions', key: 'replies' } as const, EMPTY_REPLIES)
 const expanded = atom({ plugin: 'decisions', key: 'expanded' } as const, null)
 const showClosed = atom({ plugin: 'decisions', key: 'showClosed' } as const, false)
 
@@ -47,7 +61,7 @@ export function registerDecisionViews(on: On) {
     const raised = value.decisions.filter(decision => decision.mentions[0] === e.props.tool_use_id)
 
     const card = (item: CardItem, index: number) => {
-      const id = request.action === 'raise' ? (raised[index]?.id ?? 'D…') : (normaliseId(item.id ?? '') ?? normaliseLineId(item.id ?? '') ?? '?')
+      const id = request.action === 'raise' ? (raised[index]?.id ?? 'D…') : (parseDecisionId(item.id) ?? parseLineId(item.id) ?? '?')
       if (request.action === 'rule' || request.action === 'withdraw') {
         const mark = request.action === 'rule' ? MARKS.ruled : MARKS.withdrawn
         const verb = request.action === 'rule' ? 'ruled' : 'withdrawn'
@@ -107,9 +121,9 @@ export function registerDecisionViews(on: On) {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const [value, answers] = await Promise.all([read($, ledger), read($, replies)])
+    const [value, messages] = await Promise.all([read($, ledger), readMessages($)])
     const open = openInOrder(value)
-    const unread = answers.items.filter(reply => !reply.isRead)
+    const unread = answersOf(messages).filter(answer => !answer.isRead)
     if (e.props.hasSurvey || (open.length === 0 && unread.length === 0)) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
 
@@ -141,63 +155,97 @@ export function registerDecisionViews(on: On) {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Markdown, Text } = $.ui.resolve(e)
-    const [value, answers, shown, isClosedShown] = await Promise.all([
+    const [value, messages, now, shown, isClosedShown] = await Promise.all([
       read($, ledger),
-      read($, replies),
+      readMessages($),
+      $.clock.now(),
       read($, expanded),
       read($, showClosed),
     ])
     const width = Math.max(10, e.props.bodyColumns - 2 * PANE_PAD_X)
-    if (value.decisions.length === 0 && answers.items.length === 0) {
+    const asked = answerable(messages)
+    if (value.decisions.length === 0 && asked.length === 0) {
       return (
         <Box paddingX={PANE_PAD_X}>
-          <Text dimColor>No decisions in this worktree and no replies in this session.</Text>
+          <Text dimColor>No decisions in this worktree and no messages in this session.</Text>
         </Box>
       )
     }
 
-    // A click scrolls the transcript to the reply's row, and shows or hides its full text here.
-    const replyRow = (reply: Reply) => {
-      const prefix = `${MARKS.reply} ${reply.id}  `
-      const title = truncate(replyTitle(reply), width - prefix.length)
+    // A click scrolls the transcript to the row's place there, and shows or hides its full text here.
+    const drawRow = ({ id, mark, title, isBright, color, badge = '', note, press, detail }: PaneRow) => {
+      const prefix = `${mark} ${id}  `
+      const isShown = shown === id
+      const text = truncate(badge ? ` ${title}` : title, width - prefix.length - badge.length)
+      const tint = color ? { color } : {}
 
-      return (
+      return [
         <Button
-          key={`row-${reply.id}`}
+          key={`row-${id}`}
           plain
           onPress={async () => {
-            await update($, expanded, id => (id === reply.id ? null : reply.id))
-            toast($, await jumpToReply($, reply))
+            await update($, expanded, open => (open === id ? null : id))
+            toast($, await press())
           }}
         >
-          <Text color={REPLY_COLOR} dimColor={reply.isRead}>
+          <Text {...tint} dimColor={!(isBright && color)}>
             {prefix}
           </Text>
-          {reply.isRead ? (
-            <Text dimColor>{title}</Text>
-          ) : (
-            <Text bold color={TITLE_COLOR}>
-              {title}
+          {badge ? (
+            <Text bold inverse {...tint}>
+              {badge}
             </Text>
+          ) : null}
+          {isBright ? (
+            <Text bold color={(badge && color) || TITLE_COLOR}>
+              {text}
+            </Text>
+          ) : (
+            <Text dimColor>{text}</Text>
           )}
-        </Button>
-      )
+        </Button>,
+        ...(isShown ? [detail()] : []),
+        ...(note && !isShown ? [<Text dimColor>{truncate(' '.repeat(prefix.length) + note, width)}</Text>] : []),
+      ]
     }
-    const replyDetail = (reply: Reply): RenderElement => (
+    const group = (heading: RenderElement, rows: PaneRow[], isFolded = false) =>
+      rows.length === 0 ? [] : [heading, ...(isFolded ? [] : rows.flatMap(drawRow))]
+
+    const messageDetail = ({ id, text, state, waitsOn, replies }: Message) => (
       <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
-        <Markdown text={reply.text} />
+        {state === 'later' || replies.length === 0 ? <Markdown text={text} /> : null}
+        {replies.map(reply => (
+          <Box marginTop={1}>
+            <Markdown text={reply.text} />
+          </Box>
+        ))}
+        {state === 'later' ? <Text dimColor>Waits on: {waitsOn}</Text> : null}
+        {state === 'later' ? (
+          <Button key={`dismiss-${id}`} label="Dismiss: no answer needed" plain onPress={() => void changeMessages($, current => dismiss(current, id))} />
+        ) : null}
       </Box>
     )
-    const newestFirst = [...answers.items].reverse()
-    const replySection =
-      newestFirst.length === 0
-        ? []
-        : [
-            <Text dimColor>Replies · {newestFirst.length}</Text>,
-            ...newestFirst.flatMap(reply => [replyRow(reply), ...(shown === reply.id ? [replyDetail(reply)] : [])]),
-          ]
+    const messageRow = (message: Message): PaneRow => {
+      const { id, text, state, replies } = message
+      const isLater = state === 'later'
 
-    const detail = (decision: Decision): RenderElement => (
+      return {
+        id,
+        mark: isLater ? MARKS.later : replies.length > 0 ? MARKS.reply : MARKS.none,
+        title: firstLine(text),
+        isBright: isLater || replies.some(({ isRead }) => !isRead),
+        color: REPLY_COLOR,
+        note: isLater ? laterNote(message, now) : null,
+        press: () => jumpToMessage($, message),
+        detail: () => messageDetail(message),
+      }
+    }
+    const newestFirst = [...asked].reverse()
+    const isLater = ({ state }: Message) => state === 'later'
+    const messageRows = [...newestFirst.filter(isLater), ...newestFirst.filter(message => !isLater(message))].map(messageRow)
+    const replied = asked.filter(({ replies }) => replies.length > 0)
+
+    const decisionDetail = (decision: Decision) => (
       <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
         {decision.stop ? <Text color="yellow">{clauseText(decision)}</Text> : null}
         {decision.status === 'open' ? (
@@ -247,62 +295,32 @@ export function registerDecisionViews(on: On) {
       </Box>
     )
 
-    // A click scrolls the transcript to the decision's latest row, and shows or hides its full text here.
-    const row = (decision: Decision) => {
-      const prefix = `${MARKS[decision.status]} ${decision.id}  `
-      const isUrgent = decision.status === 'open' && isLive(decision.title)
-      const badge = isUrgent ? 'LIVE' : ''
-      const title = truncate(isUrgent ? ` ${splitTitle(decision.title).text}` : decision.title, width - prefix.length - badge.length)
+    const decisionRow = (decision: Decision): PaneRow => {
+      const isOpen = decision.status === 'open'
+      const isUrgent = isOpen && isLive(decision.title)
 
-      return (
-        <Button
-          key={`row-${decision.id}`}
-          plain
-          onPress={async () => {
-            await update($, expanded, id => (id === decision.id ? null : decision.id))
-            toast($, await jump($, decision, 'latest'))
-          }}
-        >
-          <Text dimColor={!isUrgent} color={isUrgent ? LIVE_COLOR : undefined}>
-            {prefix}
-          </Text>
-          {isUrgent ? (
-            <Text bold inverse color={LIVE_COLOR}>
-              {badge}
-            </Text>
-          ) : null}
-          {decision.status === 'open' ? (
-            <Text bold color={isUrgent ? LIVE_COLOR : TITLE_COLOR}>
-              {title}
-            </Text>
-          ) : (
-            <Text dimColor>{title}</Text>
-          )}
-        </Button>
-      )
+      return {
+        id: decision.id,
+        mark: MARKS[decision.status],
+        title: isUrgent ? splitTitle(decision.title).text : decision.title,
+        isBright: isOpen,
+        ...(isUrgent ? { color: LIVE_COLOR, badge: 'LIVE' } : {}),
+        press: () => jump($, decision, 'latest'),
+        detail: () => decisionDetail(decision),
+      }
     }
-
-    const rowsWithDetail = (rows: Decision[]) =>
-      rows.flatMap(decision => [row(decision), ...(shown === decision.id ? [detail(decision)] : [])])
-
-    // The full text of a card ends with what it holds, so only a closed row has this line.
-    const holdsRow = (decision: Decision) => {
+    const waitingRow = (decision: Decision): PaneRow => {
       const { holds } = splitBody(decision.body)
-      const indent = ' '.repeat(`${MARKS.open} ${decision.id}  `.length)
 
-      return !holds || shown === decision.id ? [] : [<Text dimColor>{truncate(`${indent}holds ${holds}`, width)}</Text>]
+      return { ...decisionRow(decision), note: holds ? `holds ${holds}` : null }
     }
-    const { live, work, nothing, all } = groupDecisions(value.decisions)
-    const openGroup = (heading: RenderElement, rows: Decision[], isHoldsShown: boolean) =>
-      rows.length === 0
-        ? []
-        : [heading, ...rows.flatMap(decision => [...rowsWithDetail([decision]), ...(isHoldsShown ? holdsRow(decision) : [])])]
-    // The ruled and withdrawn sections are hidden until a click on either heading shows both.
-    const closed = (status: Exclude<Decision['status'], 'open'>, heading: string) => {
-      const rows = value.decisions.filter(decision => decision.status === status)
-      if (rows.length === 0) return []
 
-      return [
+    const { live, work, nothing, all } = groupDecisions(value.decisions)
+    // The ruled and withdrawn groups are folded until a click on either heading shows both.
+    const closed = (status: Exclude<Decision['status'], 'open'>, heading: string) => {
+      const rows = value.decisions.filter(decision => decision.status === status).map(decisionRow)
+
+      return group(
         <Button
           key={`heading-${status}`}
           label={`${isClosedShown ? '▾' : '▸'} ${heading} · ${rows.length}`}
@@ -310,19 +328,25 @@ export function registerDecisionViews(on: On) {
           dimColor
           onPress={() => void update($, showClosed, isShown => !isShown)}
         />,
-        ...(isClosedShown ? rowsWithDetail(rows) : []),
-      ]
+        rows,
+        !isClosedShown,
+      )
     }
 
     return (
       <Box flexDirection="column" paddingX={PANE_PAD_X}>
         {value.decisions.length > 0 && all.length === 0 ? <Text dimColor>No open decisions.</Text> : null}
-        {openGroup(<Text bold color={LIVE_COLOR}>Live in production · {live.length}</Text>, live, true)}
-        {openGroup(<Text dimColor>Work waits · {work.length}</Text>, work, true)}
-        {openGroup(<Text dimColor>Nothing waits · {nothing.length}</Text>, nothing, false)}
+        {group(<Text bold color={LIVE_COLOR}>Live in production · {live.length}</Text>, live.map(waitingRow))}
+        {group(<Text dimColor>Work waits · {work.length}</Text>, work.map(waitingRow))}
+        {group(<Text dimColor>Nothing waits · {nothing.length}</Text>, nothing.map(decisionRow))}
         {closed('ruled', 'Ruled')}
         {closed('withdrawn', 'Withdrawn')}
-        {replySection}
+        {group(
+          <Text dimColor>
+            Replies · {replied.length} of {plural(asked.length, 'message')}
+          </Text>,
+          messageRows,
+        )}
       </Box>
     )
   })

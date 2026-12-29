@@ -8,7 +8,7 @@ import { text } from 'node:stream/consumers'
 import { parseArgs } from 'node:util'
 
 import type { LogRecord } from '../types/index.d.ts'
-import { ALARMS, EPIC_HELP, KINDS, SHARE_MISSING_EXIT, isEpic, isRef, normaliseLineId, parseLine, plural, splitTitle } from './contract.ts'
+import { ALARMS, EPIC_HELP, KINDS, SHARE_MISSING_EXIT, isEpic, isRef, parseLine, parseLineId, plural, splitTitle } from './contract.ts'
 import type { Entry } from './contract.ts'
 import { endRun, giveNumbers, startRun } from './digests.ts'
 import type { RunEnd } from './digests.ts'
@@ -233,7 +233,7 @@ async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'buil
   const { epic } = values
   if (!isEpic(epic)) throw new Refusal(EPIC_HELP)
   const common = { at: Date.now(), session: values.session ?? sessionName() }
-  const ids = positionals.map(normaliseLineId).filter(id => id !== null)
+  const ids = positionals.map(parseLineId).filter(id => id !== null)
   if (ids.length !== positionals.length) throw new Refusal('a line ID looks like L14.')
 
   if (command === 'add') {

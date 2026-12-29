@@ -1,27 +1,35 @@
-import { ALARMS, CLAUSE_TEST, DIRECTION, KINDS, STOP_KEYS } from '../log/contract.ts'
+import { ALARMS, CLAUSE_TEST, DIRECTION, KINDS, ROUTING, STOP_KEYS } from '../log/contract.ts'
 import { ACTIONS } from './ledger'
 
-export const REPLY_DESCRIPTION = `Shows your answer to the person in a highlighted box in the transcript. The band above the prompt \
-names the answer until the person reads it, and the Decisions pane lists it.
+export const REPLY_DESCRIPTION = `Gives the person the answer to a question or a request of theirs. The transcript shows it in a highlighted \
+box, and the band above the prompt counts it until the person reads it. An answer in prose is not marked, so the person \
+can miss it: call this tool for each answer, also when the answer is the last thing of the turn, and also when it comes \
+late, in a turn that a notification started.
 
-Use it when you answer the person's question or request and more work follows in the same turn: tool calls, subagents \
-or other text. The person then finds the answer above that work. When the answer is the last text of the turn, write \
-it as prose: the mod shows the last text of a turn that the person's prompt starts as a reply, and text before a tool \
-call dim.
-- text: the answer, in markdown. Do not repeat it in your prose.
-- question: what the person asked, in at most 10 words.
+Each message of the person has an ID, such as M7, that you see beside it.
+- text: the answer only, in markdown. Do not repeat it in prose. Other news of the turn goes in prose.
+- to: the message that you answer, or a list when one answer covers several. Leave it out to answer the message that \
+started this turn.
+- later: in place of text, when the answer waits on work or on evidence: one line that names what it waits on. It is not \
+shown as an answer. Then reply to the same message, with to, when the answer is ready.
 
-Do not use it for notes on your own work or for a decision: use the decisions tool. Not for a choice that you acted on: \
-use action log of that tool. Only the session that the person \
-talks to uses this tool. A subagent puts its answer in its report.`
+Not for an acknowledgement of a ruling, a command or an instruction, a progress note, or a merged change: write prose, \
+or nothing.
+
+${ROUTING}
+
+Only the session that the person talks to uses this tool. A subagent puts its answer in its report.`
 
 export const REPLY_SCHEMA = {
   type: 'object',
   properties: {
-    text: { type: 'string', description: 'The answer, in markdown.' },
-    question: { type: 'string', description: 'What the person asked, in at most 10 words.' },
+    text: { type: 'string', description: 'The answer, in markdown. Not with later.' },
+    to: {
+      anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+      description: 'The message that you answer, such as "M7", or several, such as ["M7", "M8"]. Default: the message that started this turn.',
+    },
+    later: { type: 'string', description: 'In place of text: one line that names the work or the evidence that the answer waits on.' },
   },
-  required: ['text'],
 }
 
 export const DESCRIPTION = `Act by default. Take your recommended option and log the choice. Do not ask first, here or in prose. \

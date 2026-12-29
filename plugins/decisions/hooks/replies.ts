@@ -1,64 +1,243 @@
-import type { Replies, Reply } from '../types'
+import { ROUTING, parseId, plural } from '../log/contract.ts'
+import type { Message, Messages, Reply } from '../types'
+import { ageText, truncate } from './text'
 
-export const EMPTY_REPLIES: Replies = { next: 1, items: [] }
+export const EMPTY_MESSAGES: Messages = { next: 1, starters: [], items: [] }
 
-// The pane and the band read only the newest replies of a session.
-export const MAX_REPLIES = 30
-const QUESTION_MAX = 200
+const COUNT_MAX = 30
+// The engine keeps a value of at most 100,000 characters with the conversation, and writes it again in each turn that
+// changes it.
+const SIZE_MAX = 50_000
+const MESSAGE_MAX = 10_000
+const SHORT_MAX = 1_000
 const TEXT_MAX = 20_000
+const LATER_MAX = 200
+const LINE_MAX = 60
+const CANDIDATES_MAX = 5
 
-export type ReplyInput = { question: string | null; text: string }
+export const parseMessageId = parseId('M')
 
-export function normaliseReplyId(raw: string): string | null {
-  const match = /^\s*r(\d+)\s*$/i.exec(raw)
+const RULING_IDS = /^(?:d\d+[a-z]\d*(?:[\s,;.&+/]+|\s+and\s+|$))+$/i
+export const isRulingOnly = (text: string) => RULING_IDS.test(text.trim())
 
-  return match ? `R${Number(match[1])}` : null
+export const firstLine = (text: string) => text.split('\n').find(line => line.trim() !== '')?.trim() ?? '(no text)'
+const quoted = ({ id, text }: Message) => `${id} ("${truncate(firstLine(text), LINE_MAX)}")`
+const name = ({ id }: Message) => id
+
+export type MessageStatus = 'open' | 'later' | 'replied' | 'none'
+export const statusOf = ({ state, replies }: Message): MessageStatus =>
+  state !== 'closed' ? state : replies.length > 0 ? 'replied' : 'none'
+// A message that holds only rulings asks for no reply.
+export const answerable = ({ items }: Messages) => items.filter(message => !message.isRuling)
+
+const cut = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max)}\n…`)
+const sizeOf = (value: unknown) => JSON.stringify(value).length
+
+// Drops the oldest closed messages. An open or a later one stays, and only a list of them that is too long shortens them.
+export function trim(messages: Messages): Messages {
+  const waiting = messages.items.filter(({ state }) => state !== 'closed')
+  let room = SIZE_MAX - sizeOf(waiting)
+  const isShort = room < 0
+  let count = waiting.length
+  const kept = new Set(waiting)
+  for (const message of [...messages.items].reverse()) {
+    if (message.state !== 'closed') continue
+    room -= sizeOf(message)
+    if (room < 0 || ++count > COUNT_MAX) break
+    kept.add(message)
+  }
+  const items = messages.items.filter(message => kept.has(message))
+
+  return { ...messages, items: isShort ? items.map(message => ({ ...message, text: cut(message.text, SHORT_MAX) })) : items }
 }
 
-// The tool's input, or why it is not one. The engine passes the model's arguments unchecked.
-export function parseReply(input: Record<string, unknown>): ReplyInput | { error: string } {
-  const { text, question } = input
-  if (typeof text !== 'string' || text.trim() === '') return { error: 'reply needs text.' }
+export type Arrival = { id: string; text: string; row: string | null; isStarter: boolean; at: number }
+
+// Adds a message that reached the model.
+export function arrive(messages: Messages, { id, text, row, isStarter, at }: Arrival): Messages {
+  const isRuling = isRulingOnly(text)
+  const message: Message = { id, at, text: cut(text, MESSAGE_MAX), isRuling, state: isRuling ? 'closed' : 'open', waitsOn: null, row, replies: [] }
+
+  return { ...messages, starters: isStarter ? [...messages.starters, id] : messages.starters, items: [...messages.items, message] }
+}
+
+// Closes each message that the turn left open. `row`: the last text of the turn, which can hold the answer.
+export const endTurn = (messages: Messages, row: string | null): Messages => ({
+  ...messages,
+  starters: [],
+  items: messages.items.map(message => (message.state === 'open' ? { ...message, state: 'closed', row: row ?? message.row } : message)),
+})
+
+export type ReplyInput = { to: string[] } & ({ text: string } | { later: string })
+
+const isBlank = (value: unknown) => value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+const TO_HELP = 'to is the ID of a message, such as M7, or a list of IDs.'
+
+function parseTo(to: unknown): string[] | null {
+  if (isBlank(to)) return []
+  const given = Array.isArray(to) ? to : String(to).split(/[\s,]+/).filter(part => part !== '')
+  const ids = given.map(parseMessageId)
+
+  return ids.includes(null) ? null : [...new Set(ids as string[])]
+}
+
+// The tool's input, or why it is not one. The engine passes the model's arguments unchecked. A model fills an optional
+// field with "", so a blank one counts as absent.
+export function parseReply({ to, text, later }: Record<string, unknown>): ReplyInput | { error: string } {
+  const ids = parseTo(to)
+  if (ids === null) return { error: TO_HELP }
+  if (!isBlank(text) && !isBlank(later)) return { error: 'Give text or later, not both. An answer needs text only.' }
+  if (!isBlank(later)) {
+    if (typeof later !== 'string') return { error: 'later must be text.' }
+    const line = later.trim()
+    if (/[\r\n]/.test(line) || line.length > LATER_MAX) return { error: `later is one line of at most ${LATER_MAX} characters.` }
+    if (line.endsWith('?')) return { error: `later names work or evidence that the answer waits on, never a question.\n${ROUTING}` }
+
+    return { to: ids, later: line }
+  }
+  if (isBlank(text)) return { error: 'reply needs text, the answer; or later, what the answer waits on.' }
+  if (typeof text !== 'string') return { error: 'text must be text.' }
   if (text.length > TEXT_MAX) return { error: `text is at most ${TEXT_MAX} characters.` }
-  if (question !== undefined && (typeof question !== 'string' || question.length > QUESTION_MAX)) {
-    return { error: `question is a string of at most ${QUESTION_MAX} characters.` }
-  }
 
-  return { question: question?.trim() || null, text: text.trim() }
+  return { to: ids, text: text.trim() }
 }
 
-export function addReply(replies: Replies, input: ReplyInput, mention: string, now: number) {
-  const reply: Reply = { id: `R${replies.next}`, ...input, mention, at: now, isRead: false }
+const STATUS_WORDS = { open: 'open', later: 'later', replied: 'has a reply', none: 'no reply' } as const
 
-  return { replies: { next: replies.next + 1, items: [...replies.items, reply].slice(-MAX_REPLIES) }, reply }
+function candidatesText(messages: Messages): string {
+  const all = answerable(messages)
+  const waiting = all.filter(({ state }) => state !== 'closed')
+  const closed = all.filter(({ state }) => state === 'closed').slice(-CANDIDATES_MAX)
+  if (all.length === 0) return 'This session has no message of the person that takes a reply: write prose.'
+
+  return ['To reply to one of these, name it in to:', ...[...waiting, ...closed].map(message => `- ${quoted(message)}: ${STATUS_WORDS[statusOf(message)]}`)].join('\n')
 }
 
-// Marks one reply read, or every reply when `id` is absent.
-export function markRead(replies: Replies, id?: string): Replies {
-  if (!replies.items.some(reply => !reply.isRead && (id === undefined || reply.id === id))) return replies
+const RULING_HELP = 'Record them with action "rule" of the decisions tool, and write what you did as prose.'
+const refusal = (reason: string, messages: Messages) => ({ error: [reason, candidatesText(messages), ROUTING].join('\n\n') })
 
-  return {
-    ...replies,
-    items: replies.items.map(reply => (id === undefined || reply.id === id ? { ...reply, isRead: true } : reply)),
+/**
+ * The messages that a call answers. With no `to`: the message that started the turn (prompts that waited start one
+ * together), else the only open one. Only in a turn that no message of the person started, the only later one.
+ */
+export function resolveTo(messages: Messages, to: string[]): Message[] | { error: string } {
+  const { items } = messages
+  if (to.length > 0) {
+    const found = to.map(id => items.find(message => message.id === id))
+    const unknown = to.filter((_, index) => found[index] === undefined)
+    if (unknown.length > 0) return refusal(`${unknown.join(', ')}: not a message of the person in this session.`, messages)
+    const rulings = (found as Message[]).filter(({ isRuling }) => isRuling)
+
+    return rulings.length > 0 ? { error: `${rulings.map(name).join(', ')} holds only rulings. ${RULING_HELP}` } : (found as Message[])
   }
+  const starters = items.filter(({ id }) => messages.starters.includes(id))
+  const waiting = starters.filter(({ state }) => state !== 'closed')
+  const open = waiting.length > 0 ? waiting : items.filter(({ state }) => state === 'open')
+  if (open.length === 1) return open
+  if (open.length > 1) return refusal('Several messages of the person are open.', messages)
+  const last = starters.at(-1)
+  if (last?.isRuling) return refusal(`${last.id}, which started this turn, holds only rulings. ${RULING_HELP}`, messages)
+  if (last) return refusal(`${last.id}, which started this turn, has a reply.`, messages)
+  const later = items.filter(({ state }) => state === 'later')
+
+  return later.length === 1 ? later : refusal(later.length === 0 ? 'No message of the person is open.' : 'Several messages have later.', messages)
+}
+
+const changeThese = (messages: Messages, ids: string[], change: (message: Message) => Message): Messages => ({
+  ...messages,
+  items: messages.items.map(message => (ids.includes(message.id) ? change(message) : message)),
+})
+
+export const addReply = (messages: Messages, ids: string[], text: string, mention: string, at: number) =>
+  changeThese(messages, ids, message => ({
+    ...message,
+    state: 'closed',
+    waitsOn: null,
+    replies: [...message.replies, { text, mention, at, isRead: false }],
+  }))
+
+export const setLater = (messages: Messages, ids: string[], waitsOn: string, mention: string) =>
+  changeThese(messages, ids, message => ({ ...message, state: 'later', waitsOn, row: mention }))
+
+export const dismiss = (messages: Messages, id: string) =>
+  changeThese(messages, [id], message => ({ ...message, state: 'closed', waitsOn: null }))
+
+export const markRead = (messages: Messages, mention: string): Messages => ({
+  ...messages,
+  items: messages.items.map(message => ({
+    ...message,
+    replies: message.replies.map(reply => (reply.mention === mention ? { ...reply, isRead: true } : reply)),
+  })),
+})
+
+export const repliedText = (targets: Message[]) =>
+  `Shown as the answer to ${targets.map(quoted).join(' and ')}. Do not repeat it. End the turn, unless work or other news is left: news goes in prose.`
+export const laterText = (targets: Message[]) => {
+  const ids = targets.map(name).join(', ')
+
+  return `Not shown as an answer. Do not wait for the person: reply to ${ids} when it is ready.`
+}
+
+// The sentence that a message's cue starts with, by which its row is found.
+export const cueMark = (id: string) => `This is message ${id} of the person.`
+export const cueText = (id: string, text: string) =>
+  isRulingOnly(text)
+    ? `${cueMark(id)} It holds only rulings. ${RULING_HELP} It takes no reply.`
+    : `${cueMark(id)} If it asks a question or makes a request, give the answer with the reply tool (to: "${id}"), also when the answer is the last thing of the turn. ` +
+      'An answer that waits on work gets later. An acknowledgement, a progress note and your own question to the person are prose.'
+
+export const RECAP = 'These messages of the person still wait on an answer. Reply to each with the reply tool, with to, when it is ready.'
+
+export function recapText(messages: Messages): string | null {
+  const later = messages.items.filter(({ state }) => state === 'later')
+
+  return later.length === 0 ? null : [RECAP, ...later.map(({ id, waitsOn, text }) => `${id}, waits on: ${waitsOn}\n${text}`)].join('\n\n')
+}
+
+// What `list` of the decisions tool says about the messages, or null when the session has none.
+export function messagesText(messages: Messages): string | null {
+  const all = answerable(messages)
+  if (all.length === 0) return null
+  const of = (status: MessageStatus) => all.filter(message => statusOf(message) === status)
+  const later = of('later')
+  const counts = [`${of('replied').length} with a reply`, `${later.length} with later`, `${of('none').length} with neither`]
+  const open = of('open')
+
+  return [
+    `Latest ${plural(all.length, 'message')} of the person: ${counts.join(', ')}${open.length > 0 ? `, ${open.length} open now` : ''}.`,
+    ...[...open, ...later, ...of('none')].map(message => `- ${quoted(message)}: ${message.waitsOn === null ? STATUS_WORDS[statusOf(message)] : `later, waits on: ${message.waitsOn}`}`),
+  ].join('\n')
+}
+
+export const laterNote = ({ at, waitsOn }: Message, now: number) => `later, ${ageText(now - at)}: ${waitsOn}`
+
+// One call of the tool: an answer to two messages is stored with both, and is one answer to read.
+export type Answer = Reply & { ids: string[] }
+
+export function answersOf({ items }: Messages): Answer[] {
+  const answers = new Map<string, Answer>()
+  for (const { id, replies } of items) {
+    for (const reply of replies) {
+      const known = answers.get(reply.mention)
+      if (known) known.ids.push(id)
+      else answers.set(reply.mention, { ...reply, ids: [id] })
+    }
+  }
+
+  return [...answers.values()].sort((left, right) => left.at - right.at)
 }
 
 /**
- * The reply that `/next-reply` jumps to: the oldest unread one; with none unread, the reply before `lastJumped`, from
- * the newest, wrapping round to the newest after the oldest.
+ * The answer that `/next-reply` jumps to: the oldest unread one; with none unread, the one before `lastJumped`, from the
+ * newest, wrapping round to the newest after the oldest.
  */
-export function nextReply(items: readonly Reply[], lastJumped: string | null): Reply | null {
-  const unread = items.find(reply => !reply.isRead)
+export function nextAnswer(answers: readonly Answer[], lastJumped: string | null): Answer | null {
+  const unread = answers.find(answer => !answer.isRead)
   if (unread) return unread
-  const newestFirst = [...items].reverse()
-  const index = newestFirst.findIndex(reply => reply.id === lastJumped)
+  const newestFirst = [...answers].reverse()
+  const index = newestFirst.findIndex(answer => answer.mention === lastJumped)
 
   return newestFirst[(index + 1) % newestFirst.length] ?? null
-}
-
-// The first line of a reply, for a row of the pane.
-export function replyTitle(reply: Reply): string {
-  return reply.question ?? reply.text.split('\n').find(line => line.trim() !== '')?.trim() ?? reply.id
 }
 
 // The id that the transcript draws a stored row's message under keeps the row uuid's first four groups only
@@ -78,26 +257,6 @@ export const textOf = (content: readonly Block[]) =>
     .map(block => block.text ?? '')
     .join('\n')
     .trim()
-
-// Claude Code delivers these as user rows that are not meta. The person did not write them.
-const HARNESS_TAGS = ['<task-notification>', '<system-reminder>']
-
-// A row that a background task or the harness sends, such as a finished agent's notification.
-export function isHarnessMessage(content: readonly Block[]): boolean {
-  const text = textOf(content)
-
-  return HARNESS_TAGS.some(tag => text.startsWith(tag))
-}
-
-// The person's prompt in one line, as the question of the reply that ends its turn.
-export function promptSummary(content: readonly Block[]): string | null {
-  const line = textOf(content)
-    .split('\n')
-    .find(candidate => candidate.trim() !== '')
-    ?.trim()
-
-  return line ? (line.length <= 80 ? line : `${line.slice(0, 79)}…`) : null
-}
 
 /**
  * Follows the main thread's rows. A text block is narration when a tool call follows it in the same turn; the text
