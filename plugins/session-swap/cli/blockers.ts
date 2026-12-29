@@ -11,20 +11,20 @@ export type Activity = Pick<
   isBlind: boolean
 }
 
-const letters = (text: string) => text.replace(/[^\p{L}\p{N}]+/gu, '')
+// Claude Code quotes the command, and can add `< /dev/null` in it.
+const letters = (text: string) => text.replaceAll('/dev/null', '').replace(/[^\p{L}\p{N}]+/gu, '')
+const commandOf = (shell: string) => letters(/ && eval (.*) && pwd -P >\| /s.exec(shell)?.[1] ?? shell)
 
-// Finds the monitors whose shell runs, and counts the other shells. A shell gets its command quoted.
+// Finds the monitors whose shell runs, and counts the other shells.
 export function matchShells(monitors: readonly MonitorInput[], shells: readonly string[]) {
-  const others = shells.map(letters)
-  const ended = new Set<MonitorInput>()
-  const longestFirst = [...monitors].sort((a, b) => (b.command?.length ?? 0) - (a.command?.length ?? 0))
-  for (const monitor of longestFirst) {
-    if (monitor.command === undefined) continue
-    const at = others.findIndex(shell => shell.includes(letters(monitor.command!)))
-    if (at === -1) ended.add(monitor)
-    else others.splice(at, 1)
-  }
-  return { running: monitors.filter(monitor => !ended.has(monitor)), others: others.length }
+  const others = shells.map(commandOf)
+  const running = monitors.filter(({ command }) => {
+    if (command === undefined) return true
+    const at = others.indexOf(letters(command))
+    if (at !== -1) others.splice(at, 1)
+    return at !== -1
+  })
+  return { running, others: others.length }
 }
 
 const short = (text: string) => {

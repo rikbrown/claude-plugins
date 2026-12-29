@@ -11,6 +11,7 @@ import { hideJson, quote, readStartFlags, startCommand } from '../plugins/sessio
 import { addressOf } from '../plugins/session-swap/cli/mailCheck.ts';
 import { isInteractiveShell, readArguments } from '../plugins/session-swap/cli/processes.ts';
 import { findSession, hasReplyBetween, isResumableFrom, lastPermissionMode, queuedPrompts } from '../plugins/session-swap/cli/sessions.ts';
+import { isMissedRun } from '../plugins/session-swap/cli/swap.ts';
 
 const CLI = fileURLToPath(new URL('../plugins/session-swap/bin/session-swap', import.meta.url));
 const ID = '11111111-2222-3333-4444-555555555555';
@@ -98,12 +99,23 @@ test('blockers: a task that ended blocks nothing', () => {
 
 test('shells: each is matched to its monitor, and a monitor without one has ended', () => {
   const monitor = command => ({ description: 'logs', timeout_ms: 1, command });
-  const shell = command => `/bin/zsh -c source /home/me/.claude/shell-snapshots/a.sh && eval ${command}`;
+  const shell = command => `/bin/zsh -c source /home/me/.claude/shell-snapshots/a.sh 2>/dev/null || true && eval ${command} < /dev/null && pwd -P >| /tmp/cwd`;
   const [short, long, socket] = [monitor('tail -f log'), monitor("tail -f log | grep 'a b'"), { description: 'ws', timeout_ms: 1, ws: { url: 'ws://x' } }];
   const quoted = shell(`'tail -f log | grep '"'"'a b'"'"''`);
   assert.deepEqual(matchShells([short, long, socket], [shell("'tail -f log'"), quoted]), { running: [short, long, socket], others: 0 });
   assert.deepEqual(matchShells([short, long], [quoted]), { running: [long], others: 0 });
   assert.deepEqual(matchShells([long], [shell("'npm run build'")]), { running: [], others: 1 });
+  assert.deepEqual(matchShells([short], [shell("'tail -f log | tee copy'")]), { running: [], others: 1 });
+});
+
+test('held prompts: a run that the restore makes up for is not given again', () => {
+  const saved = fields => ({ monitors: [], schedules: [{ id: 'a', cron: '0 3 * * *', prompt: 'Nightly.', nextFireAt: 10, ...fields }] });
+  const run = { text: 'Nightly.', from: 'scheduled-trigger' };
+  assert.ok(isMissedRun(run, saved(), 10));
+  assert.ok(!isMissedRun(run, saved(), 9));
+  assert.ok(!isMissedRun(run, saved({ durable: true }), 10));
+  assert.ok(!isMissedRun({ ...run, from: 'peer' }, saved(), 10));
+  assert.ok(!isMissedRun(run, saved({ prompt: 'Other.' }), 10));
 });
 
 test('shell: only a zsh or bash that shows a prompt is accepted', () => {
@@ -153,13 +165,11 @@ test('transcript folder: tells if --resume finds it from a directory', () => {
   assert.ok(!isResumableFrom('/work/other', `/home/me/.claude/projects/-work-my-app/${ID}.jsonl`));
 });
 
-test('mail address: takes the row of the new session under the old name', () => {
-  const list = '  laptop/my app [99999999]\n  laptop/my app [11111111]\n  laptop/other [22222222]\n';
-  assert.equal(addressOf(list, ID, 'my app'), 'laptop/my app');
-  assert.equal(addressOf(list, ID, 'renamed'), undefined);
-  assert.equal(addressOf(list, 'aaaaaaaa-1', 'my app'), undefined);
-  assert.equal(addressOf('laptop/my app [11111111]  (away)', ID, 'my app'), undefined);
-  assert.equal(addressOf('laptop/the new one [11111111]', ID, 'the  "new" one'), 'laptop/the new one');
+test('mail address: takes the row of the session ID, unless it is away', () => {
+  const list = '  laptop/twin [99999999]\n  laptop/my app [11111111]\n  laptop/other [22222222]\n';
+  assert.equal(addressOf(list, ID), 'laptop/my app');
+  assert.equal(addressOf(list, 'aaaaaaaa-1'), undefined);
+  assert.equal(addressOf('laptop/my app [11111111]  (away)', ID), undefined);
 });
 
 test('process arguments: keeps spaces, empty values and line breaks apart', async () => {

@@ -161,7 +161,7 @@ test('until a turn ends, inspect says since when the mod knows nothing', async (
   expect((await ask<Inspection>(h, 'inspect'))?.result.blindSince).toBe(NOW)
 })
 
-test('a sealed session refuses prompts until it is unsealed or a minute passes', async ($, on) => {
+test('a sealed session refuses prompts until it is unsealed or four minutes pass', async ($, on) => {
   const h = host(on)
   await begin($)
   await ask(h, 'seal')
@@ -172,7 +172,7 @@ test('a sealed session refuses prompts until it is unsealed or a minute passes',
   await h.clock.advance(30_000)
   await ask(h, 'seal')
   // The timer of the first seal would end here.
-  await h.clock.advance(35_000)
+  await h.clock.advance(215_000)
   expect((await type($, 'too soon')).drop).toBeDefined()
   await h.clock.advance(30_000)
   await settle()
@@ -187,12 +187,12 @@ test('a sealed session keeps the prompts that no person can send again', async (
   await $.prompt.submit({ text: 'Nightly.', origin: { kind: 'scheduled-trigger' }, wait: false })
   await $.prompt.submit({ text: 'A letter.', origin: { kind: 'peer-send-message' }, wait: false })
   await type($, 'typed')
-  for (let i = 0; i < 2; i++) await $.prompt.submit({ text: 'From a plugin.', origin: { kind: 'plugin', name: 'mail' }, wait: false })
+  for (const text of ['From a plugin.', 'From a plugin.', 'From a plugin. And more.']) await $.prompt.submit({ text, origin: { kind: 'plugin', name: 'mail' }, wait: false })
   const held = JSON.parse(h.files.get(HELD) ?? '[]')
   expect(held).toEqual([
-    { text: 'Nightly.', from: 'scheduled-trigger', isSaved: true },
-    { text: 'A letter.', from: 'peer-send-message', isSaved: false },
-    { text: 'From a plugin.', from: 'plugin', isSaved: false },
+    { text: 'Nightly.', from: 'scheduled-trigger' },
+    { text: 'A letter.', from: 'peer-send-message' },
+    { text: 'From a plugin. And more.', from: 'plugin' },
   ])
   expect(h.prompts).toEqual([])
   await ask(h, 'unseal')

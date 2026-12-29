@@ -16,7 +16,8 @@ import type {
 } from './contract'
 
 const POLL_MS = 1000
-const SEAL_MS = 60_000
+// Longer than the command waits for the process to end.
+const SEAL_MS = 240_000
 const COMPACT_TOOL = 'mcp__self-compact__compact'
 const COMPACT_STARTED = 'Compaction started.'
 // A Stop hook gets at most this much of a command.
@@ -35,7 +36,6 @@ export type SwapState = {
   compaction: Compaction
   isSealed: boolean
   sealTimer: Timer | undefined
-  areSchedulesRead: boolean
   held: Held[]
   isAnswering: boolean
   blindSince: number | undefined
@@ -53,7 +53,6 @@ export const newState = (): SwapState => ({
   compaction: 'none',
   isSealed: false,
   sealTimer: undefined,
-  areSchedulesRead: false,
   held: [],
   isAnswering: false,
   blindSince: undefined,
@@ -66,7 +65,15 @@ export const newState = (): SwapState => ({
 })
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+let drafts = 0
 const nameOf = (task: Task) => task.description || task.command || task.id
+
+// The command can read the file at any time.
+async function writeWhole($: EngineInterface, path: string, value: unknown) {
+  const draft = `${path}.${drafts++}`
+  await $.fs.write(draft, JSON.stringify(value))
+  await $.fs.rename(draft, path)
+}
 
 export function trackMonitor(state: SwapState, input: MonitorInput, result: unknown) {
   const { taskId, endsWithFinalResponse } = (result ?? {}) as { taskId?: unknown; endsWithFinalResponse?: boolean }
@@ -167,15 +174,12 @@ async function compact($: EngineInterface, state: SwapState, instructions: strin
 
 async function seal($: EngineInterface, state: SwapState): Promise<Inspection> {
   if (state.isSealed) throw new Error('Another swap of this session is running.')
-  Object.assign(state, { isSealed: true, areSchedulesRead: false, held: [] })
+  Object.assign(state, { isSealed: true, held: [], sealTimer: $.clock.after(SEAL_MS, () => void unseal($, state)) })
   const heldPath = `${state.mailbox}/${heldFile(state.pid)}`
   try {
     // An earlier process can have had this ID.
     if (await $.fs.exists(heldPath)) await $.fs.remove(heldPath)
-    const inspection = await inspect($, state)
-    state.areSchedulesRead = true
-    state.sealTimer = $.clock.after(SEAL_MS, () => void unseal($, state))
-    return inspection
+    return await inspect($, state)
   } catch (error) {
     await unseal($, state)
     throw error
@@ -187,11 +191,11 @@ export async function hold($: EngineInterface, state: SwapState, text: string, {
   if (kind === 'composer') {
     return 'session-swap is starting this session again in a new process. Send the prompt again when the new session is ready.'
   }
-  // A plugin can send a refused prompt again each second.
-  if (kind !== 'plugin' || !state.held.some(held => held.text === text)) {
-    state.held.push({ text, from: kind, isSaved: kind === 'scheduled-trigger' && state.areSchedulesRead })
-  }
-  await $.fs.write(`${state.mailbox}/${heldFile(state.pid)}`, JSON.stringify(state.held))
+  // A plugin can send a refused prompt again each second, with more text at its end.
+  state.held = [...state.held.filter(held => kind !== 'plugin' || held.from !== 'plugin' || !text.startsWith(held.text)), { text, from: kind }]
+  await writeWhole($, `${state.mailbox}/${heldFile(state.pid)}`, state.held).catch((error: unknown) =>
+    $.ui.log(`session-swap: ${messageOf(error)}`, { to: 'debug' }),
+  )
   return 'session-swap is starting this session again in a new process, and gives it this prompt.'
 }
 
@@ -199,13 +203,13 @@ async function unseal($: EngineInterface, state: SwapState) {
   state.sealTimer?.cancel()
   const { held } = state
   Object.assign(state, { isSealed: false, sealTimer: undefined, held: [] })
-  if (held.length === 0) return null
-  await $.fs.remove(`${state.mailbox}/${heldFile(state.pid)}`)
   // A plugin knows that its prompt did not enter, and can send it again itself.
-  return deliver($, held.filter(({ from }) => from !== 'plugin'))
+  deliver($, held.filter(({ from }) => from !== 'plugin'))
+  if (held.length > 0) await $.fs.remove(`${state.mailbox}/${heldFile(state.pid)}`).catch(() => undefined)
+  return null
 }
 
-async function deliver($: EngineInterface, held: readonly Held[]) {
+function deliver($: EngineInterface, held: readonly Held[]) {
   for (const { text, from } of held) {
     const isOfThePerson = SOURCES_OF_THE_PERSON.includes(from)
     submit($, isOfThePerson ? text : `This came while the session was restarting. It is not from the user (source: ${from}).\n\n${text}`)
@@ -337,9 +341,7 @@ async function answerRequest($: EngineInterface, state: SwapState) {
     result => ({ id: request.id, result }),
     (error: unknown) => ({ id: request.id, error: messageOf(error) }),
   )
-  const draft = `${state.mailbox}/${state.pid}.answer.${request.id}`
-  await $.fs.write(draft, JSON.stringify(answer))
-  await $.fs.rename(draft, `${state.mailbox}/${answerFile(state.pid)}`)
+  await writeWhole($, `${state.mailbox}/${answerFile(state.pid)}`, answer)
 }
 
 export async function listen($: EngineInterface, state: SwapState) {

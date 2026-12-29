@@ -16,35 +16,32 @@ const letter = (token: string) =>
 const lastLine = (error: unknown) => (error as Error).message.trim().split('\n').at(-1)!
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT'
 
-// The hub lists a name without these characters.
-const listed = (name: string) => name.replace(/[\s\p{C}<>"]+/gu, ' ').trim().slice(0, 200).trim()
-
 // A row of `session-mail list` is `<machine>/<name> [<start of the session ID>]`, then `(away)` when it does not poll.
-export function addressOf(list: string, sessionId: string, name: string) {
+export function addressOf(list: string, sessionId: string) {
   for (const line of list.split('\n')) {
     const [, address, start] = /^\s*(\S+?\/.+?) \[([0-9a-f]+)\]$/.exec(line) ?? []
-    if (address === undefined || !sessionId.startsWith(start!)) continue
-    if (address.slice(address.indexOf('/') + 1) === listed(name)) return address
+    if (address !== undefined && sessionId.startsWith(start!)) return address
   }
   return undefined
 }
 
-const findAddress = async (sessionId: string, name: string) => addressOf((await run('session-mail', ['list'])).stdout, sessionId, name)
+const findAddress = async (sessionId: string) => addressOf((await run('session-mail', ['list'], { timeout: 30_000 })).stdout, sessionId)
 
-// Says why the mail of the session cannot be checked, before the swap.
-export async function whyNoMail({ sessionId, name }: { sessionId: string; name?: string }): Promise<string | undefined> {
-  if (name === undefined) return 'the session has no name'
+export type MailAddress = { address: string } | { missing: string }
+
+export async function readMailAddress({ sessionId }: Address): Promise<MailAddress> {
   try {
-    return (await findAddress(sessionId, name)) === undefined ? 'session-mail did not list the session before the swap' : undefined
+    const address = await findAddress(sessionId)
+    return address === undefined ? { missing: 'session-mail did not list the session before the swap' } : { address }
   } catch (error) {
-    return isMissing(error) ? 'the command session-mail is not on PATH' : lastLine(error)
+    return { missing: isMissing(error) ? 'the command session-mail is not on PATH' : lastLine(error) }
   }
 }
 
-export async function checkMail(session: Address, name: string): Promise<MailCheck> {
+export async function checkMail(session: Address, address: string): Promise<MailCheck> {
   try {
-    const address = await readUntil(60_000, 2000, () => findAddress(session.sessionId, name))
-    if (address === undefined) return { isReached: false, text: `session-mail does not list the new session as "${name}"` }
+    const isListed = await readUntil(60_000, 2000, async () => ((await findAddress(session.sessionId)) === address ? true : undefined))
+    if (!isListed) return { isReached: false, text: `session-mail does not list the new session as ${address}` }
     const token = randomUUID()
     await ask(session, 'mail', { token })
     await run('session-mail', ['send', address, '--from', 'session-swap', letter(token)])

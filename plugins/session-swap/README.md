@@ -111,7 +111,8 @@ session-mail did not list the session before the swap, no letter goes out.
 - The new process gets the environment of the tab's shell. A variable that you set only on the command line of the old
   session is lost, and the check names it. The command compares names, never values.
 - The effort is that of the last finished turn.
-- What you type in the tab during the restart is deleted before the new command is typed.
+- What you type in the tab during the restart is lost: Ctrl+C clears the line before the new command is typed. A line that
+  you end with Enter runs in the shell.
 - Inline JSON of a start flag, such as `--settings '{…}'`, is hidden in the output, but the command that it types in the
   tab has it in full.
 - Files that the summary refers to are attached again, as after each `--resume` of a compacted session.

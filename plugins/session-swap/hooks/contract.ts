@@ -47,8 +47,8 @@ export type Inspection = SessionStatus & {
   hasSelfCompact: boolean
 }
 
-// A prompt that came while the session was sealed. `isSaved`: the saved schedules already hold this run.
-export type Held = { text: string; from: string; isSaved: boolean }
+// A prompt that came while the session was sealed. `from` is the kind of its origin.
+export type Held = { text: string; from: string }
 
 export type Restored = { schedules: number; monitors: number; problems: string[] }
 

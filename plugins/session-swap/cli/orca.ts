@@ -9,7 +9,7 @@ type Terminal = { handle: string; tabId: string; leafId: string; connected: bool
 // Without --environment, a variable of the caller can send the command to another machine's Orca.
 const terminal = async (command: string, ...args: string[]) => {
   try {
-    return (await run(program(), ['terminal', command, '--environment', 'local', ...args], { maxBuffer: 16 * 1024 * 1024 })).stdout
+    return (await run(program(), ['terminal', command, '--environment', 'local', ...args], { maxBuffer: 16 * 1024 * 1024, timeout: 30_000 })).stdout
   } catch (error) {
     // The message of execFile repeats the arguments, and a typed command can hold a secret.
     const { code, stderr } = error as { code?: unknown; stderr?: string }
@@ -24,8 +24,5 @@ export async function findTerminal(paneKey: string): Promise<string | undefined>
   )?.handle
 }
 
-// Ctrl+U first: the line can hold keys that the person typed while no program read them.
-export async function typeLine(handle: string, text: string) {
-  await terminal('send', '--terminal', handle, '--text', '\x15')
-  await terminal('send', '--terminal', handle, '--text', text, '--enter')
-}
+export const typeLine = (handle: string, text: string) => terminal('send', '--terminal', handle, '--text', text, '--enter')
+export const typeInterrupt = (handle: string) => terminal('send', '--terminal', handle, '--text', '\x03')

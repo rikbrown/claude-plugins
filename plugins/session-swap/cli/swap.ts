@@ -7,11 +7,11 @@ import type { Held, Inspection, Restored, Saved } from '../hooks/contract.ts'
 import { listBlockers, matchShells } from './blockers.ts'
 import { hideJson, isScriptRunner, quote, readStartFlags, startCommand } from './flags.ts'
 import type { StartFlags } from './flags.ts'
-import { checkMail, whyNoMail } from './mailCheck.ts'
-import type { MailCheck } from './mailCheck.ts'
-import { ask, mailbox } from './mailbox.ts'
+import { checkMail, readMailAddress } from './mailCheck.ts'
+import type { MailAddress, MailCheck } from './mailCheck.ts'
+import { NoAnswer, ask, mailbox } from './mailbox.ts'
 import type { Address } from './mailbox.ts'
-import { findTerminal, typeLine } from './orca.ts'
+import { findTerminal, typeInterrupt, typeLine } from './orca.ts'
 import { childrenOf, hasTerminal, isAncestor, isEditingLine, isInteractiveShell, listProcesses, readArguments } from './processes.ts'
 import type { Process } from './processes.ts'
 import { hasReplyBetween, isResumableFrom, lastPermissionMode, listSessions, queuedPrompts, readTail } from './sessions.ts'
@@ -182,10 +182,17 @@ const isAtPrompt = async (processes: Map<number, Process>, { pid, tty }: Process
   return shell !== undefined && isForeground(shell) && (await isEditingLine(tty))
 }
 
-async function typeInShell(shell: Process, terminal: string, command: string) {
+async function waitForPrompt(shell: Process) {
   const isReady = await readUntil(SHELL_READY_MS, 200, async () => ((await isAtPrompt(await listProcesses(), shell)) ? true : undefined))
-  if (!isReady) throw new Error('The shell of the tab showed no prompt in a minute, so nothing was typed.')
+  if (!isReady) throw new Error('The shell of the tab showed no prompt in a minute, so the command was not typed.')
   await sleep(300)
+}
+
+async function typeInShell(shell: Process, terminal: string, command: string) {
+  await waitForPrompt(shell)
+  // Ends what the person typed while no program read the keys, also an open quote.
+  await typeInterrupt(terminal)
+  await waitForPrompt(shell)
   await typeLine(terminal, command)
 }
 
@@ -244,11 +251,14 @@ export async function swap(plan: Plan, { instructions, prompt }: SwapOptions): P
   say(`Compacting ${labelOf(session)}. Transcript ${megabytes(plan.transcriptBytes)}, memory ${megabytes(plan.process.rssKb * 1024)}.`)
   await compact(session, instructions)
   await waitForTurnEnd(session)
-  const noMail = await whyNoMail(session)
+  const mailAddress = session.name === undefined ? { missing: 'the session has no name' } : await readMailAddress(session)
 
-  const savedPath = join(mailbox(), `${session.sessionId}.saved.json`)
-  const startPath = join(mailbox(), `${session.sessionId}.start`)
-  const inspection = await ask(session, 'seal').catch((error: Error) => refuse(session, [error.message]))
+  const savedPath = join(mailbox(), `${session.sessionId}.${session.pid}.saved.json`)
+  const startPath = join(mailbox(), `${session.sessionId}.${session.pid}.start`)
+  const inspection = await ask(session, 'seal').catch(async (error: Error) => {
+    if (error instanceof NoAnswer) await ask(session, 'unseal').catch(() => undefined)
+    return refuse(session, [error.message])
+  })
   let target: Target
   try {
     target = await readTarget(plan, inspection)
@@ -277,7 +287,7 @@ export async function swap(plan: Plan, { instructions, prompt }: SwapOptions): P
   try {
     const hasEnded = await readUntil(EXIT_MS, 200, async () => ((await listProcesses()).has(session.pid) ? undefined : true))
     if (!hasEnded) throw new Error(`The process ${session.pid} got SIGTERM and did not end in 2 minutes. Wait until it ends.`)
-    held = (await readHeld(session.pid)).filter(({ isSaved }) => !isSaved)
+    held = (await readHeld(session.pid)).filter(prompt => !isMissedRun(prompt, target.saved, Date.now()))
     if (held.length > 0) await writeFile(savedPath, JSON.stringify({ ...target.saved, held }, undefined, 2), { mode: 0o600 })
     say('Starting the new session in the same tab.')
     started = await start({ ...plan, target }, { isFork })
@@ -291,7 +301,7 @@ export async function swap(plan: Plan, { instructions, prompt }: SwapOptions): P
   }
   if (started === undefined) throw stopped('The old session did not start again either.')
   await rm(startPath, { force: true })
-  return finish({ ...plan, target }, started, { isFork, held, prompt, noMail, savedPath }).catch((error: Error) => {
+  return finish({ ...plan, target }, started, { isFork, held, prompt, mailAddress, savedPath }).catch((error: Error) => {
     say(`${labelOf(started.session)} runs in process ${started.session.pid}, but its check failed: ${error.message}`)
     return 1
   })
@@ -299,27 +309,34 @@ export async function swap(plan: Plan, { instructions, prompt }: SwapOptions): P
 
 async function readHeld(pid: number): Promise<Held[]> {
   const path = join(mailbox(), heldFile(pid))
-  const text = await readFile(path, 'utf8').catch(() => undefined)
+  const text = await readFile(path, 'utf8').catch(() => '[]')
   await rm(path, { force: true })
-  return text === undefined ? [] : (JSON.parse(text) as Held[])
+  return JSON.parse(text) as Held[]
 }
 
-type Finish = { isFork: boolean; held: readonly Held[]; prompt: string | undefined; noMail: string | undefined; savedPath: string }
+// The restore makes up for a saved run that was due, so its held prompt would be a second one.
+export const isMissedRun = ({ text, from }: Held, { schedules }: Saved, now: number) =>
+  from === 'scheduled-trigger' &&
+  schedules.some(({ prompt, durable, nextFireAt }) => prompt === text && durable !== true && nextFireAt !== undefined && nextFireAt <= now)
 
-async function finish(plan: Plan, started: Started, { isFork, held, prompt, noMail, savedPath }: Finish) {
+type Finish = { isFork: boolean; held: readonly Held[]; prompt: string | undefined; mailAddress: MailAddress; savedPath: string }
+
+async function finish(plan: Plan, started: Started, { isFork, held, prompt, mailAddress, savedPath }: Finish) {
   const { session, inspection, saved } = plan.target
   const problems = isFork ? [] : ['The new session did not start. The old session runs again under its old ID.']
   const attempt = <T>(step: Promise<T>) => step.catch((error: Error) => void problems.push(error.message))
   let restored: Restored | undefined
-  let mail: MailCheck = { text: `not checked: ${noMail ?? 'the mod does not answer in the new session'}` }
+  let mail: MailCheck = { text: `not checked: ${'missing' in mailAddress ? mailAddress.missing : 'the mod does not answer in the new session'}` }
   let lost: string[] = []
   if (started.inspection !== undefined) {
     const now = started.inspection
     restored = await ask(started.session, 'restore', { saved, timeoutMs: 60_000 }).catch(
       (error: Error): Restored => ({ schedules: 0, monitors: 0, problems: [error.message] }),
     )
-    if (held.length > 0) {
-      await ask(started.session, 'deliver', { held }).catch((error: Error) => restored!.problems.push(`What came during the restart: ${error.message}`))
+    // session-mail itself gives an unread letter to the old ID again.
+    const undelivered = isFork ? held : held.filter(({ from }) => from !== 'plugin')
+    if (undelivered.length > 0) {
+      await ask(started.session, 'deliver', { held: undelivered }).catch((error: Error) => restored!.problems.push(`What came during the restart: ${error.message}`))
     }
     problems.push(...restored.problems)
     if (restored.problems.length > 0) problems.push(`What the swap saved is in ${savedPath}`)
@@ -334,7 +351,7 @@ async function finish(plan: Plan, started: Started, { isFork, held, prompt, noMa
     lost = inspection.environmentNames.filter(name => !now.environmentNames.includes(name))
     if (isDifferent(inspection.model, now.model)) problems.push(`The model was ${inspection.model} and is ${now.model}.`)
     if (lost.length > 0) problems.push(`The new process does not have these environment variables: ${lost.join(', ')}.`)
-    if (noMail === undefined) mail = await checkMail(started.session, session.name!)
+    if ('address' in mailAddress) mail = await checkMail(started.session, mailAddress.address)
     if (mail.isReached === false) problems.push(`Session mail: ${mail.text}.`)
     if (prompt !== undefined) await attempt(ask(started.session, 'prompt', { text: prompt }))
   } else {
@@ -359,5 +376,8 @@ async function finish(plan: Plan, started: Started, { isFork, held, prompt, noMa
   say(`  Session mail   ${mail.text}`)
   if (isFork) say(`  Old transcript ${inspection.transcriptPath}, not changed after the compaction`)
   for (const problem of problems) say(`  ! ${problem}`)
+  if (problems.length > 0 && started.inspection !== undefined) {
+    await ask(started.session, 'note', { text: `session-swap found problems: ${problems.join(' ')}` }).catch(() => undefined)
+  }
   return problems.length
 }
