@@ -3,13 +3,14 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { DIRECTION, EPIC_HELP, groupOpen, isEpic, isEpicPart, parseRecord, refsOf, stopWords } from './contract.ts'
-import type { LineRuling, LogLine, LogRecord, StopEvent } from '../types/index.d.ts'
+import { DIRECTION, EPIC_HELP, groupOpen, isEpic, isEpicPart, isLook, parseRecord, refsOf, stopWords } from './contract.ts'
+import type { LineRuling, LogLine, LogRecord, Look, StopEvent } from '../types/index.d.ts'
 import type { Entry, OpenStop, Outcome } from './contract.ts'
-import { readNumbers, readRuns } from './digests.ts'
+import { lineOf, numberByLine, numberLook, readNumbers, readRuns } from './digests.ts'
 import type { Run } from './digests.ts'
 import { ACTED, acted, ageOf, createOnce, exists, list, listDirectories, listNumbers, passLocked, placeOnce, readAll, readBytes, readJson, requireShare, writeOnce } from './files.ts'
 import { HOLD_MS } from './limits.ts'
+import { listLooks, markLook } from './looks.ts'
 
 const PICTURE_MAX_BYTES = 10 * 1024 * 1024
 
@@ -115,7 +116,17 @@ async function claimDirection(directory: string, { uid, decision, session }: Sto
 }
 
 type Answer = Omit<Outcome, 'key'>
-const WRITTEN: Answer = { refusal: null, problem: null, isNewEpic: false, isWrongEpic: false }
+const WRITTEN: Answer = { refusal: null, problem: null, isNewEpic: false, isWrongEpic: false, lineId: null }
+
+// A line that an earlier try numbered keeps that number. To find one with no mark, the numbers of the epic are read, so
+// only a line that can have one gets that search.
+async function lookNumber(root: string, epic: string, id: string, isTried: boolean): Promise<number> {
+  const marked = (await listLooks(root, epic)).find(look => look.id === id)
+  if (marked) return marked.number
+  const given = isTried ? numberByLine(await readNumbers(root, epic)).get(id) : undefined
+
+  return given ?? (await numberLook(root, epic, id))
+}
 
 async function writeEntry(root: string, { epic, record: input, isRetry }: Entry): Promise<Answer> {
   if (!isEpic(epic)) return { ...WRITTEN, refusal: EPIC_HELP, isWrongEpic: true }
@@ -142,17 +153,27 @@ async function writeEntry(root: string, { epic, record: input, isRetry }: Entry)
       body = { ...line, shot }
     }
   }
-  if (record.type === 'ruling' && !(await readNumbers(root, epic)).has(Number(record.line.slice(1)))) {
-    return refuse(`${record.line} is not a line of ${epic}.`)
+  if (record.type === 'ruling') {
+    if ((await lineOf(root, epic, record.line)) === undefined) return refuse(`${record.line} is not a line of ${epic}.`)
+    // The person has seen the line that they rule on. A mark that fails must not make the caller send the ruling again.
+    await readLooks(root, epic, [record.line]).catch(() => undefined)
   }
   await mkdir(directory, { recursive: true })
   if (record.type === 'stop' && isOpen(record) && record.stop === DIRECTION) {
     const refusal = await claimDirection(directory, record)
     if (refusal !== null) return refuse(refusal)
   }
-  await writeOnce(directory, `${record.type}-${id}.json`, JSON.stringify({ id, ...body }))
+  const file = `${record.type}-${id}.json`
+  // The number and the mark come before the line: a digest that reads the line finds its number, and a line that is
+  // stored needs no other write. A mark with no line is not shown.
+  let number: number | null = null
+  if (record.type === 'line' && isLook(record)) {
+    number = await lookNumber(root, epic, id, isRetry || (await exists(join(directory, file))))
+    await markLook(root, epic, id, number)
+  }
+  await writeOnce(directory, file, JSON.stringify({ id, ...body }))
 
-  return { ...WRITTEN, isNewEpic }
+  return { ...WRITTEN, isNewEpic, lineId: number === null ? null : `L${number}` }
 }
 
 // The epic is not a possible directory: a file has its name, or the name is too long. No later try can write the record.
@@ -219,6 +240,38 @@ async function readRecords(directory: string, pick = (names: string[]) => names)
     records: found.flatMap(({ record }) => (record === null ? [] : [record])),
     damaged: found.filter(({ record }) => record === null).map(({ name }) => name).sort(),
   }
+}
+
+const LOOKS_MAX = 30
+
+// The newest unread look lines, and the count of all of them.
+export async function unreadLooks(root: string, epic: string): Promise<{ count: number; lines: Look[] }> {
+  await requireShare(root)
+  const unread = (await listLooks(root, epic)).filter(look => !look.isRead)
+  const shown = unread.slice(0, LOOKS_MAX)
+  const read = await readAll(shown, async ({ id, number }) => {
+    const line = await readRecord(acted(root, epic), `line-${id}.json`)
+    if (line?.type !== 'line') return []
+    const { at, session, did, why, other, undo, ref, alarm } = line
+
+    return [{ id: `L${number}`, at, session, did, why, other, undo, ref, ...(alarm ? { alarm } : {}) }]
+  })
+
+  const lines = read.flat()
+
+  // A line that is not readable is not counted: the digest names it.
+  return { count: unread.length - (shown.length - lines.length), lines }
+}
+
+// Marks the look lines as read, or gives the IDs that are no look line of the epic and marks none.
+export async function readLooks(root: string, epic: string, lineIds: string[]): Promise<string[]> {
+  await requireShare(root)
+  const looks = new Set((await listLooks(root, epic)).map(look => look.id))
+  const found = await readAll(lineIds, async lineId => ({ lineId, id: await lineOf(root, epic, lineId) }))
+  const unknown = found.filter(({ id }) => id === undefined || !looks.has(id)).map(({ lineId }) => lineId)
+  if (unknown.length === 0) for (const { id } of found) await markLook(root, epic, id!, 'read')
+
+  return unknown
 }
 
 export async function readEpic(root: string, epic: string): Promise<Epic> {

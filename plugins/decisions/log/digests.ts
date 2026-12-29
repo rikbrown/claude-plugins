@@ -20,17 +20,43 @@ export type Run = { number: number; at: number; end: RunEnd | null }
 const numbersOf = (root: string, epic: string) => join(acted(root, epic), 'numbers')
 const runsOf = (root: string, epic: string) => join(acted(root, epic), 'digests')
 
-// The numbers that a digest gave. A number file that is empty is from a digest that stopped: its number stays unused.
+// The line of each number, lowest number first. An empty number file is from a writer that stopped: its number stays
+// unused. A line can have two numbers, when the writer of a look line stopped and tried again: both name it.
 export async function readNumbers(root: string, epic: string): Promise<Map<number, string>> {
   const directory = numbersOf(root, epic)
   const names = (await listNumbers(directory)).map(String)
   const found = await readAll(names, async name => [Number(name), await readFile(join(directory, name), 'utf8')] as const)
-  const byLine = new Map<string, number>()
-  for (const [number, id] of found) {
-    if (id !== '' && !byLine.has(id)) byLine.set(id, number)
-  }
 
-  return new Map([...byLine].map(([id, number]) => [number, id]))
+  return new Map(found.filter(([, id]) => id !== ''))
+}
+
+// The line of one number, such as `L14`, or undefined. It reads no other number.
+export async function lineOf(root: string, epic: string, lineId: string): Promise<string | undefined> {
+  const found = await readFile(join(numbersOf(root, epic), lineId.slice(1)), 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return ''
+    throw error
+  })
+
+  return found || undefined
+}
+
+// The number that a page shows for each line: the lowest.
+export const numberByLine = (numbers: Map<number, string>) => new Map([...numbers].reverse().map(([number, id]) => [id, number]))
+
+// Gives the line the next free number. Many writers can do it at once: only one of them can make each file.
+async function giveNumber(directory: string, id: string, last: number): Promise<number> {
+  let next = last + 1
+  while (!(await createOnce(join(directory, String(next)), id))) next += 1
+
+  return next
+}
+
+// The number of a new look line. It reads no other number, so it is quick in a long log.
+export async function numberLook(root: string, epic: string, id: string): Promise<number> {
+  const directory = numbersOf(root, epic)
+  await mkdir(directory, { recursive: true })
+
+  return giveNumber(directory, id, (await listNumbers(directory)).at(-1) ?? 0)
 }
 
 // Gives each line without a number the next free one, in the given order. Only the digest that holds the epic calls it.
@@ -39,11 +65,10 @@ export async function giveNumbers(root: string, epic: string, lineIds: string[])
   await mkdir(directory, { recursive: true })
   const numbers = await readNumbers(root, epic)
   const numbered = new Set(numbers.values())
-  let next = (await listNumbers(directory)).at(-1) ?? 0
+  let last = (await listNumbers(directory)).at(-1) ?? 0
   for (const id of lineIds.filter(candidate => !numbered.has(candidate))) {
-    do next += 1
-    while (!(await createOnce(join(directory, String(next)), id)))
-    numbers.set(next, id)
+    last = await giveNumber(directory, id, last)
+    numbers.set(last, id)
   }
 
   return numbers

@@ -228,7 +228,7 @@ test('a log line opens no pane and no band', async ($, on) => {
       component: 'AbovePrompt',
       props: { hasSurvey: false } as unknown as RenderPropsOf['AbovePrompt'],
     })
-    const found = await band.find({ text: /Open:/ })
+    const found = await band.find({ text: /1 stop/ })
     await band.unmount()
 
     return Boolean(found)

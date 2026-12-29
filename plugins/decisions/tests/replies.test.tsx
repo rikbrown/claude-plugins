@@ -550,8 +550,10 @@ test('/next-reply leaves a reply unread when neither the transcript nor the pane
 })
 
 test('a subagent cannot reply, and its list has no messages', async ($, on) => {
-  const { prompt } = await session($, on)
+  const { prompt, list } = await session($, on)
+  await $.tool.call({ tool: TOOL, action: 'yours', items: [{ title: 'Pay', step: '$5', holds: 'nothing', only: 'payment' }] } as never)
   await prompt('Can it?')
+  expect(await list()).toMatch(/Y1 \[open\] Pay.*Can it\?/)
   expect(JSON.stringify(await $.tool.call({ tool: TOOL, action: 'list', agentId: 'a1' } as never))).not.toContain('Can it?')
   const result = await $.tool.call({ tool: REPLY_TOOL, text: 'Yes.', agentId: 'a1' } as never)
   expect(JSON.stringify(result)).toContain('Only the session that the person talks to replies')
@@ -590,7 +592,7 @@ test('/decisions M1 shows the message and reads its reply', async ($, on) => {
   expect(await unread($)).toBe('none')
   expect(opened).toEqual(['decisions'])
   expect(await run('M9')).toContain('not among')
-  expect(await run('what')).toContain('[D3 | M7]')
+  expect(await run('what')).toContain('[D3 | L14 | Y3 | M7]')
 })
 
 test('text that a tool call follows draws dim, also under its zeroed message id', async ($, on) => {

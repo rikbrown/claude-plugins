@@ -6,6 +6,9 @@ import { PANE } from './constants'
 import { changeMessages, readMessages } from './messageStore'
 import { answerable, answersOf, drawnMessageId, markRead, nextAnswer } from './replies'
 
+// `mentions`: the tool calls whose rows name it, oldest first.
+type Named = Pick<Decision, 'id' | 'mentions'>
+
 const expanded = atom({ plugin: 'decisions', key: 'expanded' } as const, null)
 
 export async function readExpanded($: EngineInterface): Promise<string | null> {
@@ -16,8 +19,8 @@ export async function toggleExpanded($: EngineInterface, id: string) {
   await update($, expanded, shown => (shown === id ? null : id))
 }
 
-// Opens the pane with the full text of this decision or message.
-async function expand($: EngineInterface, id: string): Promise<boolean> {
+// Opens the pane with the full text of this row. False: the terminal is too narrow for the pane.
+export async function expand($: EngineInterface, id: string): Promise<boolean> {
   await update($, expanded, () => id)
 
   return openPane($, true)
@@ -61,13 +64,13 @@ async function reveal($: EngineInterface, id: string, rows: string[]): Promise<s
 }
 
 // To the newest row that raised or changed the decision, or to the one that raised it.
-export async function jump($: EngineInterface, decision: Decision, which: 'raised' | 'latest'): Promise<string | null> {
+export async function jump($: EngineInterface, decision: Named, which: 'raised' | 'latest'): Promise<string | null> {
   const row = which === 'raised' ? decision.mentions[0] : decision.mentions.at(-1)
 
   return row ? reveal($, decision.id, [row]) : `${decision.id} was raised by a subagent: no row to jump to.`
 }
 
-export async function show($: EngineInterface, decision: Decision) {
+export async function show($: EngineInterface, decision: Named) {
   await expand($, decision.id)
   toast($, await jump($, decision, 'latest'))
 }

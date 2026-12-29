@@ -2,6 +2,8 @@ import type { EngineInterface } from 'claude-code'
 
 import { EPIC_HELP, isLive } from '../log/contract.ts'
 import type { Decision } from '../types'
+import { actsText, applyActs } from './acts'
+import type { ActRequest } from './acts'
 import { baseName, flush, runLog } from './epicLog'
 import type { Flushed } from './epicLog'
 import {
@@ -19,7 +21,8 @@ import {
   takeBack,
 } from './ledger'
 import type { ChangeRequest, ListQuery, LogEntry, LogRequest } from './ledger'
-import { change, load, storeKey } from './ledgerStore'
+import { change, changeActs, load, storeKey } from './ledgerStore'
+import { refreshLooks } from './lookStore'
 import { readMessages } from './messageStore'
 import { openPane } from './navigation'
 import { messagesText } from './replies'
@@ -56,16 +59,18 @@ async function send($: EngineInterface, call: Call, entries: LogEntry[], raised:
 }
 
 export async function answerList($: EngineInterface, { epic: named, ...query }: ListQuery, isSubagent: boolean): Promise<Answer> {
-  const ledger = await load($)
+  const { ledger, acts } = await load($)
   if (query.ids === null) {
-    const messages = query.before === null && !isSubagent ? messagesText(await readMessages($)) : null
+    const isFirstPage = query.before === null
+    const yours = isFirstPage ? actsText(acts, null) : null
+    const messages = isFirstPage && !isSubagent ? messagesText(await readMessages($)) : null
 
-    return { result: [listText(ledger, query), ...(messages === null ? [] : [messages])].join('\n\n') }
+    return { result: [listText(ledger, query), yours, messages].filter(Boolean).join('\n\n') }
   }
-  const lines = query.ids.filter(id => id.startsWith('L'))
-  const decisions = query.ids.filter(id => !id.startsWith('L'))
+  const [decisions, lines, yours] = ['D', 'L', 'Y'].map(prefix => query.ids!.filter(id => id.startsWith(prefix))) as [string[], string[], string[]]
   const epic = named ?? ledger.epic
   const parts = decisions.length === 0 ? [] : [listText(ledger, { ...query, ids: decisions })]
+  if (yours.length > 0) parts.push(actsText(acts, yours)!)
   if (lines.length > 0 && epic === null) return { deny: `${lines.join(', ')}: the epic is not known. ${EPIC_HELP}` }
   if (lines.length > 0) {
     const ran = await runLog($, ['show', '--epic', epic!, ...lines])
@@ -73,6 +78,16 @@ export async function answerList($: EngineInterface, { epic: named, ...query }: 
   }
 
   return { result: parts.join('\n\n') }
+}
+
+export async function answerActs($: EngineInterface, request: ActRequest, call: Call): Promise<Answer> {
+  const now = await $.clock.now()
+  const changed = await changeActs<{ text: string; isListed: boolean }>($, stored => applyActs(stored, request, call.id, now))
+  if ('error' in changed) return { deny: changed.error }
+  // The act is listed: a pane that does not open must not make the session list it again.
+  if (changed.isListed) await openPane($, false).catch(() => undefined)
+
+  return { result: changed.text }
 }
 
 export async function answerLog($: EngineInterface, request: LogRequest, call: Call): Promise<Answer> {
@@ -88,6 +103,7 @@ export async function answerLog($: EngineInterface, request: LogRequest, call: C
   if ('error' in kept) return { deny: kept.error }
   const { epic, before, entries } = kept
   const written = await send($, call, entries, [], { before, after: epic })
+  if (written.looks.length > 0) refreshLooks($, true)
   const logged = loggedText(epic, entries.length, written)
   const moved = written.isWrongEpic ? null : movedText(before, epic)
 
@@ -130,6 +146,7 @@ export async function answerChange($: EngineInterface, request: ChangeRequest, c
 
   const firstRuling = entries.length - rulings.length
   const recorded = rulings.filter((_, index) => !written.refusals.has(firstRuling + index))
+  if (recorded.length > 0 && written.problem === null) refreshLooks($, true)
   const done = [touched.length === 0 ? null : resultText(action, touched), recorded.length === 0 ? null : rulingText(recorded)]
   if (refusals !== '') {
     const advice = written.isWrongEpic && touched.length > 0 ? `Update ${touched.map(({ id }) => id).join(', ')} with the right epic.` : null

@@ -4,7 +4,7 @@ import { SHARE_MISSING_EXIT } from '../log/contract.ts'
 import type { Entry, Outcome } from '../log/contract.ts'
 import { adviceOn, closeAll, dequeue, forgetEpics, isOfCall, keep, recordName } from './ledger'
 import type { Written } from './ledger'
-import { STORE_PREFIX, changeStored, readStored } from './ledgerStore'
+import { ACTS_PREFIX, STORE_PREFIX, changeStored, readStored } from './ledgerStore'
 
 // Longer than the command's own limit, so that its message arrives first.
 const COMMAND_TIMEOUT_MS = 30_000
@@ -52,6 +52,7 @@ export async function flush($: EngineInterface, key: string, call: string | null
   const own = entries.filter(entry => !entry.isRetry).map(entry => entry.key)
   const flushed: Flushed = {
     problem: null,
+    looks: [],
     refusals: new Map(),
     isWrongEpic: false,
     dropped: [],
@@ -79,6 +80,7 @@ export async function flush($: EngineInterface, key: string, call: string | null
     ...flushed,
     problem: written.value.find(({ key: entryKey, problem }) => problem !== null && (call === null || own.includes(entryKey)))?.problem ?? null,
     refusals: new Map(outcomes.flatMap(({ refusal }, index) => (refusal === null ? [] : [[index, refusal] as const]))),
+    looks: outcomes.flatMap(({ lineId }) => lineId ?? []),
     isWrongEpic: outcomes.some(outcome => outcome.isWrongEpic),
     dropped: refused.map(({ key: entryKey, record }) => {
       const { refusal, isWrongEpic } = outcomeOf.get(entryKey)!
@@ -103,8 +105,8 @@ export async function isGone($: EngineInterface, root: string): Promise<boolean>
   return !(await isThere($, root)) && (await isThere($, root.slice(0, root.lastIndexOf('/')) || '/'))
 }
 
-export async function ledgerKeys($: EngineInterface): Promise<string[]> {
-  return (await $.store.keys()).filter(key => key.startsWith(STORE_PREFIX))
+export async function keysOf($: EngineInterface, prefix: string): Promise<string[]> {
+  return (await $.store.keys()).filter(key => key.startsWith(prefix))
 }
 
 async function sweepLedger($: EngineInterface, key: string): Promise<{ isShareMissing: boolean }> {
@@ -122,10 +124,18 @@ async function sweepLedger($: EngineInterface, key: string): Promise<{ isShareMi
   return { isShareMissing }
 }
 
+// The acts of a worktree that no longer exists, also when an older version deleted its ledger.
+async function sweepActs($: EngineInterface) {
+  for (const key of await keysOf($, ACTS_PREFIX)) {
+    if (await isGone($, key.slice(ACTS_PREFIX.length))) await $.store.delete(key)
+  }
+}
+
 // Writes what earlier sessions of this machine kept, closes the decisions of worktrees that no longer exist, and deletes
 // the ledgers of those.
 export async function sweep($: EngineInterface) {
-  for (const key of await ledgerKeys($)) {
+  await sweepActs($).catch(() => undefined)
+  for (const key of await keysOf($, STORE_PREFIX)) {
     const { isShareMissing } = await sweepLedger($, key).catch(() => ({ isShareMissing: false }))
     if (isShareMissing) return
   }

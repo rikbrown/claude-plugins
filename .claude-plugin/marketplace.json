@@ -30,7 +30,7 @@
     {
       "name": "decisions",
       "source": "./plugins/decisions",
-      "description": "A ledger of the decisions Claude asks you to make, and its answers to you drawn as replies: a pane, a band of open IDs and unread replies, and a chord to jump to each.",
+      "description": "A ledger of the decisions Claude asks you to make, the choices to look at now, the acts that only you can do, and its answers to you drawn as replies: a pane, a band, and a chord to jump to each reply.",
       "category": "productivity",
       "keywords": ["decisions", "questions", "replies", "pane", "transcript", "mod"]
     },

@@ -6,6 +6,7 @@ import {
   isEpic,
   isStop,
   isUrl,
+  ROUTING,
   parseId,
   parseLine,
   parseLineId,
@@ -28,9 +29,12 @@ import type {
   Stop,
   StopEvent,
 } from '../types'
+import { parseActId } from './acts'
+import type { ActRequest } from './acts'
 import { cardText } from './cardText'
+import { CLOSED_TTL_MS } from './constants'
 
-export const ACTIONS = ['raise', 'log', 'update', 'rule', 'withdraw', 'list'] as const
+export const ACTIONS = ['raise', 'log', 'update', 'rule', 'withdraw', 'yours', 'yours-done', 'list'] as const
 export type Action = (typeof ACTIONS)[number]
 type ChangeAction = 'raise' | 'update' | 'rule' | 'withdraw'
 
@@ -47,6 +51,7 @@ export type Item = {
   page?: unknown
   holds?: unknown
   live?: unknown
+  look?: unknown
 }
 
 // `ids`: these decisions in full. Otherwise: the open decisions in full when `before` is null, and `limit` closed
@@ -55,12 +60,10 @@ export type ListQuery = { ids: string[] | null; before: string | null; limit: nu
 // `epic`: null when the call names none.
 export type ChangeRequest = { action: ChangeAction; epic: string | null; items: Item[] }
 export type LogRequest = { action: 'log'; epic: string | null; items: Record<string, unknown>[] }
-export type Request = ChangeRequest | LogRequest | { action: 'list'; query: ListQuery }
+export type Request = ChangeRequest | LogRequest | ActRequest | { action: 'list'; query: ListQuery }
 
 export const EMPTY_LEDGER: Ledger = { next: 1, decisions: [], epic: null, pending: [] }
 
-// A ruled or withdrawn decision stays in the ledger for this long after its last change.
-export const CLOSED_TTL_MS = 7 * 24 * 60 * 60 * 1000
 const LABEL_MAX = 500
 const OPTION_KEY = /^[a-z0-9]{1,3}$/
 const LATEST_CLOSED = 5
@@ -115,16 +118,16 @@ export function parseRequest(input: Record<string, unknown>): Request | { error:
     return { error: 'epic goes beside items, not in an item. Nothing in this call was done.' }
   }
 
-  return { action, epic, items } as ChangeRequest | LogRequest
+  return { action, epic, items } as ChangeRequest | LogRequest | ActRequest
 }
 
 function parseList({ ids, before, limit }: Record<string, unknown>, epic: string | null): Request | { error: string } {
   if (ids !== undefined) {
     const normalised = Array.isArray(ids)
-      ? ids.map(id => parseDecisionId(id) ?? parseLineId(id))
+      ? ids.map(id => parseDecisionId(id) ?? parseLineId(id) ?? parseActId(id))
       : []
     if (normalised.length === 0 || normalised.includes(null)) {
-      return { error: 'ids must be a non-empty array of IDs, such as ["D3"] or ["L14"].' }
+      return { error: 'ids must be a non-empty array of IDs, such as ["D3"], ["L14"] or ["Y3"].' }
     }
     if (before !== undefined || limit !== undefined) return { error: 'list takes ids, or before and limit: not both.' }
 
@@ -179,6 +182,7 @@ function cardFields(item: Item, current: Decision | null): { fields: Fields; err
   if (optionsError) errors.push(optionsError)
   else if (item.options !== undefined) fields.options = item.options as DecisionOption[]
   if (isStop(item.stop)) fields.stop = item.stop
+  if (item.look === true) errors.push('look goes with a log line: a stop waits for a ruling.')
 
   return { fields, errors }
 }
@@ -191,6 +195,7 @@ export function refusalText(titles: string[], hasEpic: boolean): string {
   return [
     `Not raised, no stop clause: ${titles.map(title => `"${title}"`).join(', ')}. Nothing in this call was raised.`,
     `First test each one against the clauses. ${CLAUSE_TEST}`,
+    ROUTING,
     'If a clause applies: raise it again with stop (the letter) and because (one sentence: why the clause applies), and do not act on it before the ruling.',
     'If no clause applies: act on your recommendation now, then call this tool with action "log". If you already acted, it is a log line too. Do not ask in prose, and do not ring.',
     `The one direction check of an epic: stop "${DIRECTION}", with because and page (the URL of a page with pictures).`,
@@ -238,7 +243,11 @@ function raise(ledger: Ledger, items: Item[], { epic, mention, now }: Change): A
     return { error: [refusal, ...(errors.length > 0 ? [`Also wrong:\n${errors.join('\n')}`] : [])].join('\n\n') }
   }
   if (epic === null) errors.push(`The epic is not known. ${EPIC_HELP}`)
-  if (errors.length > 0) return { error: `Not raised. Nothing in this call was raised.\n${errors.join('\n')}` }
+  if (errors.length > 0) {
+    const routing = items.some(item => item.look === true) ? [ROUTING] : []
+
+    return { error: ['Not raised. Nothing in this call was raised.', ...errors, ...routing].join('\n') }
+  }
 
   const touched = checked.map(({ fields }, index): Decision => ({
     id: `D${ledger.next + index}`,
@@ -314,9 +323,11 @@ function changeEach(ledger: Ledger, action: Exclude<ChangeAction, 'raise'>, item
   const errors: string[] = []
   for (const item of items) {
     const line = parseLineId(item.id)
+    const act = parseActId(item.id)
     const id = parseDecisionId(item.id)
     const index = decisions.findIndex(decision => decision.id === id)
-    if (line) errors.push(`${line} is a line of the log. Record what the person said about it with rule.`)
+    if (act) errors.push(`${act} is a yours item. Close it with yours-done.`)
+    else if (line) errors.push(`${line} is a line of the log. Record what the person said about it with rule.`)
     else if (!id) errors.push(`${action} needs the id of each item, such as D3.`)
     else if (index === -1) errors.push(`${id} is not in this worktree's ledger. Use list to see it.`)
     else {
@@ -477,6 +488,8 @@ export const keep = (ledger: Ledger, keys: string[]): Ledger => ({
 // ones of the records that earlier calls kept.
 export type Written = {
   problem: string | null
+  // The numbers of the look lines of the call.
+  looks: string[]
   refusals: Map<number, string>
   isWrongEpic: boolean
   dropped: { reason: string; advice: string }[]
@@ -526,8 +539,12 @@ export const movedText = (before: string | null, after: string | null) =>
     ? null
     : `The epic of this worktree was ${before} and is now ${after}. If your brief does not name ${after}, give epic "${before}" in the next call.`
 
+const lookText = (ids: string[]) =>
+  `${ids.join(', ')}: the person sees ${ids.length === 1 ? 'it' : 'them'} now as a finished choice, not as a question. Do not wait for an answer, and do not name ${ids.length === 1 ? 'it' : 'them'} as open in prose.`
+
 export function loggedText(epic: string, count: number, written: Written): { result: string } | { deny: string } {
-  const { problem, refusals } = written
+  const { problem, refusals, looks } = written
+  const look = looks.length === 0 ? null : lookText(looks)
   const place = placeText(epic, written)
   const others = count - refusals.size
   if (refusals.size > 0) {
@@ -535,12 +552,13 @@ export function loggedText(epic: string, count: number, written: Written): { res
     const state = `${others === 1 ? 'is' : 'are'} ${problem === null ? 'logged' : 'kept'}`
     const rest = others === 0 ? [] : [`The other ${plural(others, 'line')} ${state}: send only the refused again.`]
 
-    return { deny: ['Not logged.', ...refused, ...rest, place].filter(Boolean).join(' ') }
+    return { deny: ['Not logged.', ...refused, ...rest, look, place].filter(Boolean).join(' ') }
   }
   if (problem !== null) return { result: place }
   const sentences = [
     `Logged ${plural(count, 'line')} in ${epic}.`,
     place,
+    look,
     `No card and no ring: the next digest shows ${count === 1 ? 'it' : 'them'}. Continue the work.`,
   ]
 

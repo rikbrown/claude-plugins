@@ -1,15 +1,18 @@
 import { atom, read, update } from 'claude-code'
 import type { On, RenderElement } from 'claude-code'
 
-import { holdsLine, isLive, isStop, parseLineId, plural, splitBody, splitTitle } from '../log/contract.ts'
-import type { Decision, DecisionOption, Message } from '../types'
+import { holdsLine, isLive, isLook, isStop, parseLineId, plural, splitBody, splitTitle } from '../log/contract.ts'
+import type { Decision, DecisionOption, LogLine, Message } from '../types'
+import { EMPTY_ACTS, openActs } from './acts'
 import { cardText } from './cardText'
-import { LIVE_COLOR, MARKS, PANE, REPLY_COLOR } from './constants'
+import { LIVE_COLOR, MARKS, PANE, REPLY_COLOR, TITLE_COLOR } from './constants'
 import { TOOL } from './decisionHooks'
 import { clauseText, groupDecisions, openInOrder, optionName, parseDecisionId, parseRequest, recommendationText } from './ledger'
 import { readLedger } from './ledgerStore'
+import { actRows, bandButtons, lookRows, yoursRows } from './lookViews'
+import { EMPTY_LOOKS, isDrained, unreadCount } from './looks'
 import { changeMessages, readMessages } from './messageStore'
-import { jump, jumpToMessage, readExpanded, show, showReplies, toast, toggleExpanded } from './navigation'
+import { jump, jumpToMessage, openPane, readExpanded, show, showReplies, toast, toggleExpanded } from './navigation'
 import { answerable, answersOf, dismiss, firstLine, laterNote, statusOf } from './replies'
 import { truncate } from './text'
 
@@ -19,11 +22,10 @@ type CardItem = { [field in 'id' | 'title' | 'body' | 'recommendation' | 'ruling
   options?: DecisionOption[]
   live?: boolean
 }
-const TITLE_COLOR = '#ffffff'
 
 // A row of the pane. `badge`: a word on `color` before the title. `note`: a line below the row while `detail` is hidden.
 // `press`: jumps to its row in the transcript, and returns what went wrong.
-type PaneRow = {
+export type PaneRow = {
   id: string
   mark: string
   title: string
@@ -36,6 +38,8 @@ type PaneRow = {
 }
 
 // The engine reads an atom only from a const of the file that uses it.
+const acts = atom({ plugin: 'decisions', key: 'acts' } as const, EMPTY_ACTS)
+const looks = atom({ plugin: 'decisions', key: 'looks' } as const, EMPTY_LOOKS)
 const showClosed = atom({ plugin: 'decisions', key: 'showClosed' } as const, false)
 
 export function registerDecisionViews(on: On) {
@@ -48,13 +52,20 @@ export function registerDecisionViews(on: On) {
     if (request.action === 'log') {
       return (
         <Box flexDirection="column">
-          {request.items.map(item => (
-            <Text dimColor>
-              · logged  {String(item.did ?? '')}  {String(item.ref ?? '')}
-            </Text>
-          ))}
+          {request.items.map(item => {
+            const isSeen = isLook(item as Pick<LogLine, 'look' | 'alarm'>)
+
+            return (
+              <Text dimColor={!isSeen}>
+                {isSeen ? `${MARKS.look} look` : '· logged'}  {String(item.did ?? '')}  {String(item.ref ?? '')}
+              </Text>
+            )
+          })}
         </Box>
       )
+    }
+    if (request.action === 'yours' || request.action === 'yours-done') {
+      return actRows($.ui.resolve(e), request, await read($, acts), e.props.tool_use_id)
     }
     const value = await readLedger($)
     const raised = value.decisions.filter(decision => decision.mentions[0] === e.props.tool_use_id)
@@ -120,15 +131,26 @@ export function registerDecisionViews(on: On) {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const [value, messages] = await Promise.all([readLedger($), readMessages($)])
+    const [value, seen, yours, messages] = await Promise.all([readLedger($), read($, looks), read($, acts), readMessages($)])
     const open = openInOrder(value)
     const unread = answersOf(messages).filter(answer => !answer.isRead)
-    if (e.props.hasSurvey || (open.length === 0 && unread.length === 0)) return next(e)
-    const { Box, Button, Text } = $.ui.resolve(e)
+    if (e.props.hasSurvey || open.length + unreadCount(seen) + openActs(yours).length + unread.length === 0) return next(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Button, Text } = ui
+    const others = bandButtons(ui, seen, yours, () => void openPane($, true))
+    if (unread.length > 0) {
+      others.push(
+        <Button key="band-unread" plain onPress={() => void showReplies($)}>
+          <Text color={REPLY_COLOR}>
+            {MARKS.reply} {unread.length} unread
+          </Text>
+        </Button>,
+      )
+    }
 
     return (
       <Box flexDirection="row" gap={1}>
-        {open.length > 0 ? <Text dimColor>{MARKS.open} Open:</Text> : null}
+        {open.length > 0 ? <Text dimColor>{MARKS.open} {plural(open.length, 'stop')}</Text> : null}
         {open.map(decision =>
           isLive(decision.title) ? (
             <Button key={`band-${decision.id}`} plain onPress={() => void show($, decision)}>
@@ -140,22 +162,18 @@ export function registerDecisionViews(on: On) {
             <Button key={`band-${decision.id}`} label={decision.id} plain onPress={() => void show($, decision)} />
           ),
         )}
-        {open.length > 0 && unread.length > 0 ? <Text dimColor>·</Text> : null}
-        {unread.length > 0 ? (
-          <Button key="band-unread" plain onPress={() => void showReplies($)}>
-            <Text color={REPLY_COLOR}>
-              {MARKS.reply} {unread.length} unread
-            </Text>
-          </Button>
-        ) : null}
+        {others.flatMap((button, index) => (open.length + index > 0 ? [<Text dimColor>·</Text>, button] : [button]))}
       </Box>
     )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Markdown, Text } = $.ui.resolve(e)
-    const [value, messages, now, shown, isClosedShown] = await Promise.all([
+    const ui = $.ui.resolve(e)
+    const { Box, Button, Markdown, Text } = ui
+    const [value, seen, yours, messages, now, shown, isClosedShown] = await Promise.all([
       readLedger($),
+      read($, looks),
+      read($, acts),
       readMessages($),
       $.clock.now(),
       readExpanded($),
@@ -163,7 +181,9 @@ export function registerDecisionViews(on: On) {
     ])
     const width = Math.max(10, e.props.bodyColumns - 2 * PANE_PAD_X)
     const asked = answerable(messages)
-    if (value.decisions.length === 0 && asked.length === 0) {
+    const lines = lookRows($, ui, seen, { shown, now })
+    const listed = yoursRows($, ui, yours)
+    if (value.decisions.length + lines.length + seen.hidden + listed.length + asked.length === 0) {
       return (
         <Box paddingX={PANE_PAD_X}>
           <Text dimColor>No decisions in this worktree and no messages in this session.</Text>
@@ -338,6 +358,13 @@ export function registerDecisionViews(on: On) {
         {group(<Text bold color={LIVE_COLOR}>Live in production · {live.length}</Text>, live.map(waitingRow))}
         {group(<Text dimColor>Work waits · {work.length}</Text>, work.map(waitingRow))}
         {group(<Text dimColor>Nothing waits · {nothing.length}</Text>, nothing.map(decisionRow))}
+        {group(<Text dimColor>Look · {unreadCount(seen)}</Text>, lines)}
+        {seen.hidden > 0 ? (
+          <Text dimColor>
+            {plural(seen.hidden, 'older look line')} {isDrained(seen) ? 'to load from the log.' : 'not shown until you read these.'}
+          </Text>
+        ) : null}
+        {group(<Text dimColor>Yours · {listed.length}</Text>, listed)}
         {closed('ruled', 'Ruled')}
         {closed('withdrawn', 'Withdrawn')}
         {group(

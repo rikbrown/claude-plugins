@@ -27,12 +27,14 @@ export const CLAUSE_TEST = [
   "Not a stop: a fix that restores what users already had, or an additive database change inside the feature's own schema.",
 ].join('\n')
 
+// The descriptions of both tools and the refusals give it.
 export const ROUTING = [
   'Where each thing goes:',
   '- A choice to which a clause applies: action "raise".',
-  '- A choice of your own: action "log".',
+  '- A choice of your own: action "log". Set look when the person would want to see it now.',
+  '- An act that only the person can do: action "yours".',
   '- The answer to a question or a request of the person: the reply tool.',
-  '- A question about what the person wants: the last prose of the turn that their message started. Never a reply or a later line.',
+  '- A question about what the person wants: the last prose of the turn that their message started. Never a reply, a later line, a look line or a yours item.',
   'The tools cannot check what a text means: you do.',
 ].join('\n')
 
@@ -66,13 +68,14 @@ export const ALARMS = ['waiver', 'drift', 'eval'] as const satisfies readonly Al
 // written without it.
 export type Entry = { key: string; epic: string; record: LogRecord; isRetry: boolean }
 // `refusal`: why the log never takes the record. `isWrongEpic`: because its epic can be no directory. `problem`: why the
-// log did not take it now.
+// log did not take it now. `lineId`: the number of a look line, such as `L14`.
 export type Outcome = {
   key: string
   refusal: string | null
   isWrongEpic: boolean
   problem: string | null
   isNewEpic: boolean
+  lineId: string | null
 }
 
 export const SHARE_MISSING_EXIT = 75
@@ -87,9 +90,10 @@ export const EPIC_HELP =
 export const isEpic = (value: unknown): value is string => typeof value === 'string' && EPIC.test(value)
 export const isEpicPart = (name: string) => PART.test(name)
 
-// Reads the IDs of one letter, such as D3. `isBareAllowed`: a number with no letter is one too.
+// Reads the IDs of one letter, such as D3. `isBareAllowed`: a number with no letter is one too. A number file of the log
+// has at most 9 digits.
 export function parseId(prefix: string, isBareAllowed = false) {
-  const pattern = new RegExp(`^\\s*${prefix}${isBareAllowed ? '?' : ''}(\\d+)\\s*$`, 'i')
+  const pattern = new RegExp(`^\\s*${prefix}${isBareAllowed ? '?' : ''}(\\d{1,9})\\s*$`, 'i')
 
   return (raw: unknown): string | null => {
     const match = typeof raw === 'string' ? pattern.exec(raw) : null
@@ -121,7 +125,8 @@ export const joinBody = (text: string, holds: string | null) => (holds === null 
 type Facts = { id: string; title: string; holds: string | null; raisedAt: number }
 type OpenGroups<T> = { live: T[]; work: T[]; nothing: T[]; all: T[] }
 
-const holdsNothing = ({ holds }: Facts) => holds !== null && /^nothing\W*$/i.test(holds)
+export const isNothing = (holds: string) => /^nothing\W*$/i.test(holds)
+const holdsNothing = ({ holds }: Facts) => holds !== null && isNothing(holds)
 
 // The one order of open cards, each group oldest first. A card that does not say what it holds can hold work.
 export function groupOpen<T>(cards: T[], factsOf: (card: T) => Facts): OpenGroups<T> {
@@ -149,6 +154,8 @@ export const isRef = (value: unknown): value is string => typeof value === 'stri
 export type OpenStop = Pick<Facts, 'id' | 'title' | 'raisedAt'> & { uid: string | null; session: string; epic: string | null; refs: string[] }
 
 export const isUrl = (text: string) => /^https?:\/\/\S+$/.test(text)
+// A text that ends with a question. One that quotes a question, such as a label, is not one.
+export const isQuestion = (text: string) => /\?[)\]*_\s]*$/.test(text)
 export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
 
 const TEXT_MAX = 1000
@@ -168,6 +175,7 @@ const LIMITS = {
   page: 2000,
   session: 255,
   uid: 64,
+  step: 4000,
 }
 
 // The end of a text of an earlier version can be empty, or longer than a record takes.
@@ -182,17 +190,40 @@ export function textError(field: keyof typeof LIMITS, value: unknown, included =
 }
 
 const TEXT_FIELDS = ['did', 'why', 'other', 'undo', 'ref'] as const
+// The fields of a question that waits: a look line stands with no answer.
+const WAITING_FIELDS = ['holds', 'options', 'recommendation', 'stop']
+
+function lookError(input: Record<string, unknown>): string | null {
+  const name = input.look === true ? 'a look line' : 'an alarm line'
+  if (isQuestion(input.did as string)) return `did of ${name} says what you did: it is not a question.\n${ROUTING}`
+  const waiting = WAITING_FIELDS.filter(field => input[field] !== undefined)
+
+  return waiting.length > 0 ? `${name} has no ${waiting.join(', ')}: nothing waits on it.\n${ROUTING}` : null
+}
+
+// The digest shows an alarm line with the look lines, so it is one with no flag of its own.
+export const isLook = ({ look, alarm }: Pick<LogLine, 'look' | 'alarm'>) => look === true || alarm !== undefined
+
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== ''
 
-// One line from the model's or the shell's fields, or why it is not one.
+// One new line from the model's or the shell's fields, or why it is not one.
 export function parseLine(input: Record<string, unknown>, common: Common): LogLine | { error: string } {
+  const line = parseLineRecord(input, common)
+  const wrongLook = 'error' in line || !isLook(line) ? null : lookError(input)
+
+  return wrongLook === null ? line : { error: wrongLook }
+}
+
+// Also for a stored line: an earlier version took an alarm line with a question.
+function parseLineRecord(input: Record<string, unknown>, common: Common): LogLine | { error: string } {
   const missing = TEXT_FIELDS.filter(field => !isText(input[field]))
   if (missing.length > 0) return { error: `a log line needs ${missing.join(', ')}.` }
-  const { kind, alarm, visible, screenshot, noScreenshot } = input
+  const { kind, alarm, visible, screenshot, noScreenshot, look } = input
   if (!(KINDS as readonly unknown[]).includes(kind)) return { error: `kind must be one of ${KINDS.join(', ')}.` }
   if (alarm !== undefined && !(ALARMS as readonly unknown[]).includes(alarm)) {
     return { error: `alarm must be one of ${ALARMS.join(', ')}.` }
   }
+  if (look !== undefined && typeof look !== 'boolean') return { error: 'look must be true or false.' }
   if (typeof visible !== 'boolean') {
     return { error: 'visible must be true or false: does a person see the change on a screen?' }
   }
@@ -221,6 +252,7 @@ export function parseLine(input: Record<string, unknown>, common: Common): LogLi
     ...(isText(screenshot) ? { screenshot: screenshot.trim() } : {}),
     ...(isText(noScreenshot) ? { noScreenshot: noScreenshot.trim() } : {}),
     ...(alarm === undefined ? {} : { alarm: alarm as Alarm }),
+    ...(look ? { look } : {}),
   }
 }
 
@@ -270,7 +302,7 @@ export function parseRecord(input: unknown): LogRecord | { error: string } {
   const common = { at, session: session as string }
   switch (fields.type) {
     case 'line':
-      return parseLine(fields, common)
+      return parseLineRecord(fields, common)
     case 'stop':
       return parseStop(fields, common)
     case 'ruling':
