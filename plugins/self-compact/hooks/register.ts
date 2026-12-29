@@ -331,7 +331,7 @@ export const register: Register = on => {
     return context.length === 0 ? result : { ...result, context: [...(result.context ?? []), ...context] }
   })
 
-  on('tool.call', { tool: COMPACT_TOOL }, ($, e) => {
+  on('tool.call', { tool: COMPACT_TOOL }, ($, e, next) => {
     if (e.agentId !== undefined) return { deny: 'Only the main conversation can compact itself.' }
     if (state.queued !== undefined || state.runningCompact !== undefined) {
       return { deny: 'A compaction is already queued for the end of this turn.' }
@@ -339,13 +339,22 @@ export const register: Register = on => {
 
     const instructions = optionalText(e.instructions)
     const resume = optionalText(e.resume)
-    state.queued = {
+    const queued = {
       args: compactArgs(instructions),
       resume,
       isPreempted: false,
       isOvertaken: false,
       isViaCommand: false,
     }
+
+    // Another mod can call the tool while no turn runs, so no turn end would start the compaction. Claude Code 2.1.358
+    // refuses `$.session.compact` in a `tool.call` hook, so a timer makes the call.
+    if (next.origin.plugin !== 'engine' && !state.isTurnRunning) {
+      state.runningCompact = queued
+      $.clock.after(0, () => startCompact($, state, queued))
+      return { result: 'Compaction started.' }
+    }
+    state.queued = queued
 
     // claude-code-proxy reads an empty Codex reply as a lost one: 11 retries, then a 503 (seen 2026-12-18).
     return {

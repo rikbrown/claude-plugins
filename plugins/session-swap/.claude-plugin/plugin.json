@@ -1,8 +1,8 @@
 {
   "name": "session-swap",
   "displayName": "Session Swap",
-  "version": "0.1.0",
-  "description": "Keeps session transcripts small: refuses Write and NotebookEdit on large files in the directories you name, and tells Claude to use Edit or the shell",
+  "version": "0.2.0",
+  "description": "A command that compacts a long session and starts it again in a new process in the same Orca tab, with a small transcript, and a guard that refuses a Write of a large file in the directories you name",
   "author": {
     "name": "Rik Brown",
     "url": "https://github.com/rikbrown"
@@ -15,6 +15,8 @@
     "memory",
     "sessions",
     "write",
+    "restart",
+    "orca",
     "mod"
   ],
   "userConfig": {
