@@ -8,8 +8,8 @@ other machines, through a small hub that you run:
   message between two tool calls. A draft in the prompt box stays there.
 - Messages that arrive together enter as one prompt, with the full text in it, so the receiver makes no extra call to
   read them.
-- In an [Orca](https://orca.dev) terminal, a shell command that would send Orca mail to one of these sessions is refused, and
-  Claude learns the address for `SendMessage`.
+- In an [Orca](https://orca.dev) terminal, a shell command that would send Orca mail to one of these sessions is
+  refused, and Claude learns the address for `SendMessage`.
 - If the other machine is asleep, the hub keeps the message for 7 days and delivers it when that session is back.
 
 It does not need Remote Control, so it also works with `ANTHROPIC_BASE_URL` set to a proxy.
@@ -126,8 +126,8 @@ for `SendMessage`. For a reply, it finds the receiver in `orca orchestration inb
 This mail still goes through Orca:
 
 - mail to a terminal that the hub does not know, such as one with another agent, or where two sessions run;
-- the mail of a dispatched task: no `--to`, a receiver such as `run:`, `dispatch:`, `bot:` or `@group`, a flag that plain
-  mail does not have, such as `--task-id`, `--run` or `--thread-id`, a type other than `status`, `question` and
+- the mail of a dispatched task: no `--to`, a receiver such as `run:`, `dispatch:`, `bot:` or `@group`, a flag that
+  plain mail does not have, such as `--task-id`, `--run` or `--thread-id`, a type other than `status`, `question` and
   `handoff`, and a reply to such a message;
 - the mail of a subagent, or of a session without `SendMessage`;
 - a command that the mod cannot read, for example with the receiver in a shell variable, inside `bash -c` or in a script
