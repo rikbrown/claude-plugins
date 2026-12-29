@@ -10,11 +10,11 @@ import { parseArgs } from 'node:util'
 import type { LogRecord } from '../types/index.d.ts'
 import { ALARMS, EPIC_HELP, KINDS, SHARE_MISSING_EXIT, isEpic, isRef, normaliseLineId, parseLine, plural, splitTitle } from './contract.ts'
 import type { Entry } from './contract.ts'
-import { endRun, giveNumbers, startRun } from './digests.ts'
+import { endRun, giveNumbers, numberByLine, startRun } from './digests.ts'
 import type { RunEnd } from './digests.ts'
 import { ShareMissing, readAll } from './files.ts'
-import { dateTime, groupLines, inOrder, lastShown, newRulings, newsOf, pageHtml, splitDigests } from './page.ts'
-import { findStops, logRoot, openStops, readEpic, readPicture, shotPath, stateHash, writeEntries } from './store.ts'
+import { dateTime, groupLines, inOrder, lastShown, newRulings, newsOf, pageHtml, redLines, splitDigests } from './page.ts'
+import { findStops, logRoot, openStops, readEpic, readLooks, readPicture, shotPath, stateHash, unreadLooks, writeEntries } from './store.ts'
 import type { Epic, StoredLine } from './store.ts'
 
 // Each picture can have 10 MB.
@@ -33,6 +33,8 @@ const USAGE = `usage:
   EOF
       One line for each field. The quotes of 'EOF' keep the shell out of the text. With "visible: false", leave
       screenshot out. With no picture, give "noScreenshot: why". For a red line, give "alarm: ${ALARMS.join('|')}".
+      Give "look: true" when the person would want to see this choice now, before the next digest. A red line is a look
+      line with no flag.
   decisions-log rule --epic E L14 <<'EOF'
   what the person said
   EOF
@@ -41,6 +43,10 @@ const USAGE = `usage:
       COMMAND is a shell command that publishes the directory "$1". Its lines stay new until it exits 0.
   decisions-log stops '#12' [ENG-34 ...]
       The open stops of every epic that name one of these, as JSON.
+  decisions-log looks --epic E
+      The unread look lines, as JSON.
+  decisions-log read --epic E L14 [L15 ...]
+      Marks look lines as read by the person.
   decisions-log write     entries as JSON on stdin (the decisions tool)`
 
 type End = Omit<RunEnd, 'latest'> & { epic: string; number: number }
@@ -52,7 +58,7 @@ export type Answer = { exitCode: number; text: string; built?: Page }
 
 class Refusal extends Error {}
 
-const COMMANDS = ['add', 'digest', 'show', 'rule', 'stops', 'write']
+const COMMANDS = ['add', 'digest', 'show', 'rule', 'stops', 'looks', 'read', 'write']
 
 // The name of the worktree that holds the cwd.
 function sessionName(): string {
@@ -71,12 +77,14 @@ async function writeOne(epic: string, record: LogRecord) {
   if (outcome!.refusal) throw new Refusal(outcome!.refusal)
   if (outcome!.problem) throw new Error(outcome!.problem)
 
-  return outcome!.isNewEpic ? `${epic} (a new directory: check the name)` : epic
+  const place = outcome!.isNewEpic ? `${epic} (a new directory: check the name)` : epic
+
+  return outcome!.lineId === null ? place : `${place} as ${outcome!.lineId}, a look line. Do not wait for an answer`
 }
 
 function lineText(line: StoredLine, epic: Epic): string {
-  const number = [...epic.numbers].find(([, id]) => id === line.id)?.[0]
-  const ruling = epic.rulings.findLast(candidate => candidate.line === `L${number}`)
+  const number = numberByLine(epic.numbers).get(line.id)
+  const ruling = epic.rulings.findLast(candidate => epic.numbers.get(Number(candidate.line.slice(1))) === line.id)
 
   return [
     `L${number} [${line.kind}] ${line.did}`,
@@ -137,13 +145,14 @@ async function buildPage(name: string, found: Epic): Promise<Built> {
   const pictures = new Set(copied.flat())
   await writeFile(join(directory, 'index.html'), pageHtml(name, epic, Date.now(), pictures))
 
-  const numberOf = new Map([...epic.numbers].map(([number, id]) => [id, number]))
+  const numberOf = numberByLine(epic.numbers)
+  const red = redLines(groups)
   const { live, all } = openStops(epic.stops)
   const summary = [
     `Digest ${earlier.length + 1} of ${name}.`,
-    `New lines: ${lines.length}. Red: ${groups.red.length}. Open stops: ${all.length}.`,
+    `New lines: ${lines.length}. Look: ${groups.look.length}. Red: ${red.length}. Open stops: ${all.length}.`,
     ...live.map(({ decision, title }) => `Live ${decision}: ${splitTitle(title).text}`),
-    ...groups.red.map(line => `Red L${numberOf.get(line.id)}: ${line.did}`),
+    ...red.map(line => `Red L${numberOf.get(line.id)}: ${line.did}`),
     ...epic.lines
       .filter(({ id, shot }) => shot !== undefined && news.has(id) && !pictures.has(shot))
       .map(({ id }) => `The picture of L${numberOf.get(id)} is not available.`),
@@ -194,7 +203,7 @@ async function readStdin(what: string): Promise<string> {
   return body
 }
 
-const FIELDS = ['kind', 'did', 'why', 'other', 'undo', 'ref', 'visible', 'screenshot', 'noScreenshot', 'alarm']
+const FIELDS = ['kind', 'did', 'why', 'other', 'undo', 'ref', 'visible', 'screenshot', 'noScreenshot', 'alarm', 'look']
 const BOOLEANS: Record<string, boolean> = { true: true, false: false }
 
 // Not JSON: the Bash check of Claude Code stops each command that has a quote after an opening brace.
@@ -207,7 +216,10 @@ function parseFields(body: string): Record<string, unknown> {
     fields[name] = value.trim()
   }
 
-  return { ...fields, visible: BOOLEANS[fields.visible as string] }
+  const { visible, look, ...texts } = fields
+  const boolean = (value: unknown) => BOOLEANS[value as string] ?? value
+
+  return { ...texts, visible: boolean(visible), ...(look === undefined ? {} : { look: boolean(look) }) }
 }
 
 async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'built'>> {
@@ -252,6 +264,14 @@ async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'buil
     if (ids.length === 0) throw new Refusal('show needs a line ID, such as L14.')
 
     return show(epic, ids)
+  }
+  if (command === 'looks') return JSON.stringify(await unreadLooks(logRoot(), epic))
+  if (command === 'read') {
+    if (ids.length === 0) throw new Refusal('read needs a line ID, such as L14.')
+    const unknown = await readLooks(logRoot(), epic, ids)
+    if (unknown.length > 0) throw new Refusal(`${unknown.join(', ')}: not a look line of ${epic}.`)
+
+    return `Marked ${ids.join(', ')} as read.`
   }
   if (!values.publish) throw new Refusal('digest needs --publish: a shell command that publishes the directory "$1".')
 

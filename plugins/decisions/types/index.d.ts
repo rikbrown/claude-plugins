@@ -30,6 +30,8 @@ export type LogLine = Common & {
   screenshot?: string
   noScreenshot?: string
   alarm?: Alarm
+  // The person would want to see this choice before the next digest. An alarm line is a look line without it.
+  look?: true
 }
 
 export type StopEvent = Common & {
@@ -90,9 +92,41 @@ export type Decision = {
 // the answer of its call said that the record is kept. Until then only that call writes it.
 export type PendingEntry = { key: string; epic: string; record: LogRecord; isKept: boolean }
 
+// Why no agent can do an act.
+export type ActReason = 'command' | 'sign-in' | 'message' | 'payment' | 'access'
+
+// One thing that only the person can do.
+export type Act = {
+  // `Y1`, `Y2`, …
+  id: string
+  title: string
+  // The exact command, the place of the sign-in, the message, the payment or the system: `hooks/acts.ts` checks its form.
+  step: string
+  // What waits on it, or `nothing`.
+  holds: string
+  only: ActReason
+  // The tool calls whose rows name it. Empty for none.
+  mentions: string[]
+  at: number
+  // Null while it is open.
+  closed: { at: number; outcome: ActOutcome } | null
+}
+export type ActOutcome = 'did' | 'dropped'
+
+// The acts of one worktree, in a store key of their own: a version before 0.6.0 deletes and rewrites the ledger.
+// `next` is the number of the next ID. It never restarts, so an ID that a transcript names stays that act.
+export type Acts = { next: number; items: Act[] }
+
 // One worktree's decisions. `next` is the number of the next ID; it restarts at 1 when no decision is left. `epic` is
 // the directory of the log that the last call named.
 export type Ledger = { next: number; decisions: Decision[]; epic: string | null; pending: PendingEntry[] }
+
+// A look line of the epic, from any session. `id`: its number in the log, such as `L14`.
+export type Look = Pick<LogLine, 'at' | 'session' | 'did' | 'why' | 'other' | 'undo' | 'ref' | 'alarm'> & { id: string }
+
+// The unread look lines of `epic`, newest first, and those that the person read in this session. `hidden`: how many more
+// unread ones the log has. `checkedAt`: when the last read of the log started.
+export type LookList = { epic: string | null; checkedAt: number; hidden: number; lines: (Look & { isRead: boolean })[] }
 
 // One answer that Claude gave the person with the `reply` tool, in this session.
 export type Reply = {
@@ -119,14 +153,16 @@ declare module 'claude-code' {
   interface PluginState {
     decisions: {
       ledger: Ledger
+      acts: Acts
       replies: Replies
+      looks: LookList
       // By `messageKey` of the message id: true for a main-thread text block that a tool call followed in the same
       // turn. Drawn dim.
       isNarration: StateFamily<boolean>
       // By `messageKey` of the message id: the reply that the last text of a turn that the person's prompt started
       // makes.
       autoReply: StateFamily<AutoReplyMark | null>
-      // The decision or reply that the pane shows in full.
+      // The decision, look line, act or reply that the pane shows in full.
       expanded: string | null
       // Whether the pane lists ruled and withdrawn decisions; false at the start of each session.
       showClosed: boolean

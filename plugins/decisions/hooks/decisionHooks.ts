@@ -1,9 +1,12 @@
 import type { On } from 'claude-code'
 
-import { answerChange, answerList, answerLog } from './decisionActions'
+import { normaliseLineId } from '../log/contract.ts'
+import { normaliseActId } from './acts'
+import { answerActs, answerChange, answerList, answerLog } from './decisionActions'
 import { normaliseId, parseRequest } from './ledger'
 import { load } from './ledgerStore'
-import { findReply, show, showReply, togglePane } from './navigation'
+import { findLook, readLook } from './lookStore'
+import { findReply, reveal, show, showReply, togglePane } from './navigation'
 import { normaliseReplyId, replyTitle } from './replies'
 
 export const TOOL = 'mcp__decisions__decisions'
@@ -12,6 +15,9 @@ const SUBAGENT_RAISE =
   'Only the session that the person talks to raises decisions. If a stop clause applies, put the question, the clause, your ' +
   'recommendation, the work that waits on it and whether the fault is live in production in your report. If none ' +
   'applies, act on the recommendation and use action "log".'
+const SUBAGENT_YOURS =
+  'Only the session that the person talks to keeps the yours list. Put the act in your report: what the person does, the exact ' +
+  'step, why no agent can do it, and what waits on it.'
 
 export function registerDecisionHooks(on: On) {
   on('tool.call', { tool: TOOL }, async ($, e) => {
@@ -19,12 +25,17 @@ export function registerDecisionHooks(on: On) {
     if ('error' in request) return { deny: request.error }
     const isSubagent = e.agentId !== undefined
     if (isSubagent && request.action === 'raise') return { deny: SUBAGENT_RAISE }
+    const isAct = request.action === 'yours' || request.action === 'yours-done'
+    if (isSubagent && isAct) return { deny: SUBAGENT_YOURS }
     const call = { id: e.tool_use_id, mention: isSubagent ? null : e.tool_use_id }
     switch (request.action) {
       case 'list':
         return answerList($, request.query)
       case 'log':
         return answerLog($, request, call)
+      case 'yours':
+      case 'yours-done':
+        return answerActs($, request, call)
       default:
         return answerChange($, request, call)
     }
@@ -45,12 +56,25 @@ export function registerDecisionHooks(on: On) {
 
       return { text: `${reply.id}: ${replyTitle(reply)}` }
     }
-    const id = normaliseId(arg)
-    if (!id) return { text: `Usage: /${COMMAND} [D3 | R2]` }
-    const decision = (await load($)).decisions.find(candidate => candidate.id === id)
-    if (!decision) return { text: `${id} is not in this worktree's ledger.` }
-    await show($, decision)
+    const lineId = normaliseLineId(arg)
+    if (lineId) {
+      const look = await findLook($, lineId)
+      if (!look) return { text: `${lineId} is not among the unread look lines of this epic.` }
+      const isShown = await reveal($, lineId)
+      await readLook($, lineId)
 
-    return { text: `${decision.id}: ${decision.title}` }
+      return { text: isShown ? look.title : look.text }
+    }
+    const id = normaliseActId(arg) ?? normaliseId(arg)
+    if (!id) return { text: `Usage: /${COMMAND} [D3 | L14 | Y3 | R2]` }
+    const { ledger, acts } = await load($)
+    const act = acts.items.find(candidate => candidate.id === id)
+    // The pane lists the open acts only.
+    if (act?.closed) return { text: `${id} is closed (${act.closed.outcome}): ${act.title}` }
+    const found = act ?? ledger.decisions.find(candidate => candidate.id === id)
+    if (!found) return { text: `${id} is not in this worktree's ledger.` }
+    await show($, found)
+
+    return { text: `${id}: ${found.title}` }
   }).catch(() => ({ text: 'decisions: the ledger could not be read.' }))
 }

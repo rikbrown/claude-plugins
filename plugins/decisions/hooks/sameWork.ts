@@ -3,10 +3,10 @@ import type { EngineInterface } from 'claude-code'
 import { isLive, isPullRequest, plural } from '../log/contract.ts'
 import type { OpenStop } from '../log/contract.ts'
 import type { Decision } from '../types'
-import { baseName, isGone, ledgerKeys, rootOf, runJson } from './epicLog'
+import { baseName, isGone, keysOf, rootOf, runJson } from './epicLog'
 import type { Flushed } from './epicLog'
 import { decisionRefs } from './ledger'
-import { readStored, storeKey } from './ledgerStore'
+import { STORE_PREFIX, readStored, storeKey } from './ledgerStore'
 import { truncate } from './text'
 
 const SHOWN_MAX = 5
@@ -18,7 +18,7 @@ async function readLedgers($: EngineInterface): Promise<{ stops: OpenStop[]; kno
   const own = await storeKey($)
   const stops: OpenStop[] = []
   const known = new Set<string | null>()
-  for (const key of await ledgerKeys($)) {
+  for (const key of await keysOf($, STORE_PREFIX)) {
     const { decisions, pending } = await readStored($, key)
     for (const { uid } of decisions) known.add(uid)
     for (const { record } of pending) if (record.type === 'stop') known.add(record.uid)
@@ -66,7 +66,7 @@ const MINUTE_MS = 60 * 1000
 const HOUR_MS = 60 * MINUTE_MS
 const DAY_MS = 24 * HOUR_MS
 
-function ageText(ms: number): string {
+export function ageText(ms: number): string {
   if (ms < HOUR_MS) return plural(Math.max(0, Math.floor(ms / MINUTE_MS)), 'minute')
 
   return ms < 2 * DAY_MS ? plural(Math.floor(ms / HOUR_MS), 'hour') : plural(Math.floor(ms / DAY_MS), 'day')

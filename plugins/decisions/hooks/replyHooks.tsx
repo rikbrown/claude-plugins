@@ -4,6 +4,7 @@ import type { EngineInterface, On } from 'claude-code'
 import type { AutoReplyMark } from '../types'
 import { MARKS, REPLY_COLOR } from './constants'
 import { load } from './ledgerStore'
+import { refreshLooks } from './lookStore'
 import { jumpToNextReply } from './navigation'
 import {
   EMPTY_REPLIES,
@@ -95,6 +96,7 @@ export function registerReplyHooks(on: On) {
       await update($, replies, value => markRead(value, id))
     }
     await load($)
+    refreshLooks($, false)
 
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -118,6 +120,7 @@ export function registerReplyHooks(on: On) {
   // The last text of a turn that the person's prompt started is the answer to it: it becomes a reply.
   on('turn.complete', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
+    refreshLooks($, false)
     const last = pending.at(-1)
     const question = personPrompt
     pending = []

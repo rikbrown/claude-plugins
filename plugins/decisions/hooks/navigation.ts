@@ -29,8 +29,11 @@ export async function togglePane($: EngineInterface): Promise<boolean> {
   return openPane($, true)
 }
 
+// `mentions`: the tool calls whose rows name it, oldest first.
+type Named = Pick<Decision, 'id' | 'mentions'>
+
 // Scrolls the transcript to the newest row that raised or changed the decision. Works only for a press or a command.
-export async function jump($: EngineInterface, decision: Decision, which: 'raised' | 'latest'): Promise<string | null> {
+export async function jump($: EngineInterface, decision: Named, which: 'raised' | 'latest'): Promise<string | null> {
   const requestId = which === 'raised' ? decision.mentions[0] : decision.mentions.at(-1)
   if (!requestId) return `${decision.id} was raised by a subagent: no row to jump to.`
   try {
@@ -42,9 +45,15 @@ export async function jump($: EngineInterface, decision: Decision, which: 'raise
   }
 }
 
-export async function show($: EngineInterface, decision: Decision) {
-  await update($, expanded, () => decision.id)
-  await openPane($, true)
+// Shows a row of the pane in full. False: the terminal is too narrow for the pane.
+export async function reveal($: EngineInterface, id: string): Promise<boolean> {
+  await update($, expanded, () => id)
+
+  return openPane($, true)
+}
+
+export async function show($: EngineInterface, decision: Named) {
+  await reveal($, decision.id)
   toast($, await jump($, decision, 'latest'))
 }
 
@@ -71,8 +80,7 @@ export async function findReply($: EngineInterface, id: string): Promise<Reply |
 }
 
 export async function showReply($: EngineInterface, reply: Reply) {
-  await update($, expanded, () => reply.id)
-  await openPane($, true)
+  await reveal($, reply.id)
   toast($, await jumpToReply($, reply))
 }
 

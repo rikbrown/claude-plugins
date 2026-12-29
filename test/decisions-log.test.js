@@ -212,7 +212,7 @@ test('an entry that fails for now is a problem, and does not stop the others', w
   assert.deepEqual([outcomes[1].problem, outcomes[1].refusal], [null, null]);
 }));
 
-test('the page has red lines first, then visible, gate and product lines, then the other kinds', withRoot(async ({ root, digest }) => {
+test('the page has look lines first, then visible, gate and product lines, then the other kinds', withRoot(async ({ root, digest }) => {
   const kinds = ['naming', 'database', 'merge', 'eval', 'other', 'architecture', 'process', 'scope', 'product-ux', 'gate'];
   await writeEntries(root, kinds.map((kind, index) => entry(line({ kind, did: 'A ' + kind, at: index + 1 }))));
   await writeEntries(root, [
@@ -224,7 +224,7 @@ test('the page has red lines first, then visible, gate and product lines, then t
   const { html, stdout } = await digest();
   const order = [...html.matchAll(/<h2>([^<]+)|<strong>([^<]+)/g)].map(([, heading, did]) => heading ?? did);
   assert.deepEqual(order, [
-    'Red (1)', 'Used a waiver',
+    'Look (1)', 'Used a waiver',
     'Most likely to change (4)', 'Visible naming', 'Newer gate', 'A gate', 'A product-ux',
     'Routine (8)', 'A scope', 'A process', 'A architecture', 'A other', 'A eval', 'A merge', 'A database', 'A naming',
     'Open stops (1)', 'Send it',
@@ -232,7 +232,7 @@ test('the page has red lines first, then visible, gate and product lines, then t
   assert.deepEqual(numbersIn(html), Array.from({ length: 13 }, (_, index) => 'L' + (index + 1)));
   assert.match(html, /Raised in this epic: Stop \(c\) Outward message 1/);
   assert.match(html, /No screenshot: Words of a message/);
-  assert.match(stdout, /^New lines: 13\. Red: 1\. Open stops: 1\.$/m);
+  assert.match(stdout, /^New lines: 13\. Look: 1\. Red: 1\. Open stops: 1\.$/m);
   assert.match(stdout, /^Red L1: Used a waiver$/m);
   assert.match(stdout, /^Published\.$/m);
 }));
@@ -597,8 +597,8 @@ test('write answers each entry in order', withRoot(async ({ log }) => {
   const entries = [entry(line()), { ...entry(line({ visible: true, screenshot: '/nowhere.png' })), key: 'j' }];
   const { stdout } = await log(['write'], { stdin: JSON.stringify({ entries }) });
   assert.deepEqual(JSON.parse(stdout), [
-    { key: 'k', refusal: null, problem: null, isNewEpic: true, isWrongEpic: false },
-    { key: 'j', refusal: 'screenshot: /nowhere.png is not a file.', problem: null, isNewEpic: false, isWrongEpic: false },
+    { key: 'k', refusal: null, problem: null, isNewEpic: true, isWrongEpic: false, lineId: null },
+    { key: 'j', refusal: 'screenshot: /nowhere.png is not a file.', problem: null, isNewEpic: false, isWrongEpic: false, lineId: null },
   ]);
 }));
 
@@ -784,9 +784,134 @@ test('the digest has live stops above every line, then the others in the order o
   ]);
   const { html, stdout } = await digest();
   const order = [...html.matchAll(/<h2>([^<]+)|<strong>([^<]+)/g)].map(([, heading, text]) => heading ?? text);
-  assert.deepEqual(order, ['Live in production (1)', 'Checks are off', 'Red (1)', 'Used a waiver', 'Open stops (3)', 'Blocked', 'From before', 'Idle']);
+  assert.deepEqual(order, ['Live in production (1)', 'Checks are off', 'Look (1)', 'Used a waiver', 'Open stops (3)', 'Blocked', 'From before', 'Idle']);
   assert.match(html, /<article class="red"><span>D3<\/span><div><b>LIVE:<\/b> <strong>Checks are off/);
   assert.match(html, /Holds: #12 &lt;now&gt;/);
   assert.match(html, /1 live/);
   assert.match(stdout, /Open stops: 4\.\nLive D3: Checks are off\nRed L1: Used a waiver/);
+}));
+
+test('a look line that is a question or waits is refused', withRoot(async ({ root, add }) => {
+  const cases = [
+    [{ look: 'maybe' }, /^look must be true or false\.$/],
+    [{ look: true, did: 'Keep the short label?' }, /^did of a look line says what you did: it is not a question\.\nWhere each thing goes:/],
+    [{ look: true, did: 'Which label (short or long?)' }, /^did of a look line/],
+  ];
+  for (const [fields, expected] of cases) {
+    const { code, stderr } = await add(fields);
+    assert.equal(code, 2, JSON.stringify(fields));
+    assert.match(stderr, expected);
+  }
+  const { type: _type, at, session, ...fields } = line({ look: true });
+  assert.match(parseLine({ ...fields, holds: '#12', options: [] }, { at, session }).error, /^a look line has no holds, options: nothing waits on it\./);
+  assert.equal(parseLine({ ...fields, did: 'Kept the title "Why?" of the page' }, { at, session }).look, true);
+  assert.match(parseLine({ ...fields, look: undefined, alarm: 'drift', did: 'Accept it?' }, { at, session }).error, /^did of an alarm line says/);
+  assert.match(parseLine({ ...fields, look: undefined, alarm: 'drift', holds: '#12' }, { at, session }).error, /^an alarm line has no holds:/);
+  assert.equal('look' in parseLine({ ...fields, look: false }, { at, session }), false);
+  assert.deepEqual(readdirSync(root), ['.agent-share-ready']);
+}));
+
+test('a look line has its number at once, and a digest keeps it', withRoot(async ({ root, add, log, rule, digest, acted }) => {
+  await add({ did: 'Routine one' });
+  assert.equal((await add({ look: true, did: 'Look one' })).stdout, 'Logged in shop/previews as L1, a look line. Do not wait for an answer.');
+  const { stdout } = await log(['looks', '--epic', EPIC]);
+  const { count, lines: [{ at: _at, session: _session, ...shown }] } = JSON.parse(stdout);
+  assert.deepEqual([count, shown], [1, { id: 'L1', did: 'Look one', why: 'Short', other: 'Long', undo: 'Revert #1', ref: '#1' }]);
+  assert.match((await log(['show', '--epic', EPIC, 'L1'])).stdout, /^L1 \[naming\] Look one/);
+  assert.equal((await rule('L1', 'undo it')).code, 0);
+  assert.deepEqual(numbersIn((await digest()).html), ['L1', 'L2']);
+  assert.equal(readdirSync(join(acted, 'numbers')).length, 2);
+  assert.equal((await writeEntries(root, [entry(line())]))[0].lineId, null);
+}));
+
+test('a retry of a look line keeps its number', withRoot(async ({ root, acted }) => {
+  const [first] = await writeEntries(root, [entry(line({ look: true }))]);
+  const [again] = await writeEntries(root, [entry(line({ look: true, at: 9000 }), true)]);
+  assert.deepEqual([first.lineId, again.lineId], ['L1', 'L1']);
+  assert.deepEqual(readdirSync(join(acted, 'numbers')), ['1']);
+}));
+
+test('a retry finds the number that a writer gave before it stopped, with and without the mark and the line', withRoot(async ({ root, acted, digest }) => {
+  const record = line({ look: true });
+  await writeEntries(root, [entry(record)]);
+  const id = readFileSync(join(acted, 'numbers', '1'), 'utf8');
+  const [mark, file] = [join(acted, 'looks', id + '-1'), join(acted, 'line-' + id + '.json')];
+  for (const [gone, isRetry] of [[[mark], true], [[mark], false], [[mark, file], true], [[file], false]]) {
+    for (const path of gone) rmSync(path);
+    assert.equal((await writeEntries(root, [entry(record, isRetry)]))[0].lineId, 'L1');
+    assert.deepEqual([existsSync(mark), existsSync(file), readdirSync(join(acted, 'numbers'))], [true, true, ['1']]);
+  }
+  assert.deepEqual(numbersIn((await digest()).html), ['L1']);
+}));
+
+test('a mark that cannot be written leaves no line and stops no ruling', withRoot(async ({ root, add, rule, files, acted }) => {
+  await add({ look: true, did: 'One' });
+  chmodSync(join(acted, 'looks'), 0o500);
+  const before = files().length;
+  assert.equal((await add({ look: true, did: 'Two' })).code, 1);
+  assert.equal(files().length, before);
+  assert.equal((await rule('L1', 'undo it')).code, 0);
+  chmodSync(join(acted, 'looks'), 0o700);
+  assert.equal((await readEpic(root, EPIC)).rulings.length, 1);
+}));
+
+test('an alarm line with a question that an earlier version stored is still readable', withRoot(async ({ root, acted }) => {
+  await writeEntries(root, [entry(line({ alarm: 'drift', did: 'Accept this drift?' }))]);
+  const { lines, damaged } = await readEpic(root, EPIC);
+  assert.deepEqual([lines.length, damaged], [1, []]);
+}));
+
+test('a line with two numbers has the lower one on each page, and a ruling on either is a ruling on it', withRoot(async ({ root, rule, log, digest, acted }) => {
+  await writeEntries(root, [entry(line({ look: true }))]);
+  const id = readFileSync(join(acted, 'numbers', '1'), 'utf8');
+  writeFileSync(join(acted, 'numbers', '2'), id);
+  writeFileSync(join(acted, 'looks', id + '-2'), '');
+  const unread = JSON.parse((await log(['looks', '--epic', EPIC])).stdout);
+  assert.deepEqual([unread.count, unread.lines.map(look => look.id)], [1, ['L1']]);
+  await writeEntries(root, [entry(line({ look: true, did: 'Later' }))]);
+  assert.deepEqual(JSON.parse((await log(['looks', '--epic', EPIC])).stdout).lines.map(look => look.id), ['L3', 'L1']);
+  assert.equal((await log(['read', '--epic', EPIC, 'L3'])).code, 0);
+  assert.equal((await rule('L2', 'undo it')).code, 0);
+  assert.deepEqual(numbersIn((await digest()).html).sort(), ['L1', 'L3']);
+  assert.match((await log(['show', '--epic', EPIC, 'L2'])).stdout, /^L1 \[naming\] Kept it\n[^]*Changed by the person: undo it/);
+  assert.equal(JSON.parse((await log(['looks', '--epic', EPIC])).stdout).count, 0);
+}));
+
+test('50 look lines at once get 50 numbers, and looks gives the newest 30 and the count', withRoot(async ({ root, log }) => {
+  const outcomes = await Promise.all(Array.from({ length: 50 }, (_, index) => writeEntries(root, [entry(line({ look: true, did: 'Line ' + index }))])));
+  assert.equal(new Set(outcomes.map(([{ lineId }]) => lineId)).size, 50);
+  const { count, lines } = JSON.parse((await log(['looks', '--epic', EPIC])).stdout);
+  assert.equal(count, 50);
+  assert.deepEqual(lines.map(({ id }) => id), Array.from({ length: 30 }, (_, index) => 'L' + (50 - index)));
+}));
+
+test('a look line is unread until read or a ruling names it, and an alarm line is one with no flag', withRoot(async ({ add, log, rule }) => {
+  const unread = async () => JSON.parse((await log(['looks', '--epic', EPIC])).stdout).lines.map(({ id, alarm }) => [id, alarm]);
+  assert.deepEqual(await unread(), []);
+  await add({ look: true, did: 'One' });
+  await add({ alarm: 'drift', did: 'Two' });
+  await add({ look: true, did: 'Three' });
+  assert.deepEqual(await unread(), [['L3', undefined], ['L2', 'drift'], ['L1', undefined]]);
+  assert.equal((await log(['read', '--epic', EPIC, 'L1'])).stdout, 'Marked L1 as read.');
+  assert.equal((await log(['read', '--epic', EPIC, 'L1'])).code, 0);
+  assert.equal((await rule('L2', 'fine')).code, 0);
+  assert.deepEqual(await unread(), [['L3', undefined]]);
+  assert.match((await log(['read', '--epic', EPIC, 'L3', 'L9'])).stderr, /^L9: not a look line of shop\/previews\./);
+  assert.deepEqual(await unread(), [['L3', undefined]]);
+  assert.match((await log(['read', '--epic', EPIC])).stderr, /^read needs a line ID/);
+}));
+
+test('the page counts the look lines of each session, and those with a ruling', withRoot(async ({ root, rule, digest }) => {
+  await writeEntries(root, [
+    entry(line({ look: true, did: 'Look one', at: 1 })),
+    entry(line({ look: true, did: 'Look two', at: 2 })),
+    entry(line({ alarm: 'waiver', did: 'Red one', at: 0 })),
+    entry(line({ look: true, session: 'two', kind: 'gate', did: 'Look three', at: 3 })),
+    entry(line({ session: 'three', kind: 'gate', did: 'A gate' })),
+  ]);
+  await rule('L1', 'undo it');
+  const { html } = await digest();
+  const order = [...html.matchAll(/<h2>([^<]+)|<strong>([^<]+)/g)].map(([, heading, did]) => heading ?? did);
+  assert.deepEqual(order, ['Look (4)', 'Red one', 'Look three', 'Look two', 'Look one', 'Most likely to change (1)', 'A gate']);
+  assert.match(html, /<p>Look lines of this epic: one 3 \(1 with a ruling\) · two 1<\/p>/);
 }));

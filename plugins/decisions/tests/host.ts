@@ -2,18 +2,30 @@ import { mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { isLook } from '../log/contract.ts'
 import type { Entry, Outcome } from '../log/contract.ts'
+import type { Look } from '../types'
 
 export const TOOL = 'mcp__decisions__decisions'
 export const ROOT = '/tmp/worktree'
 export const KEY = `ledger:${ROOT}`
+export const ACTS_KEY = `acts:${ROOT}`
 export const EPIC = 'shop/previews'
 
 type Ran = { exitCode: number; stdout: string; stderr: string }
 type Answer = Partial<Ran> | undefined
 export type Command = { argv: string[]; entries: Entry[] }
 
-const taken = (entries: Entry[]): Outcome[] => entries.map(({ key }) => ({ key, refusal: null, isWrongEpic: false, problem: null, isNewEpic: false }))
+// Each look line gets the number L14.
+const taken = (entries: Entry[]): Outcome[] =>
+  entries.map(({ key, record }) => ({
+    key,
+    refusal: null,
+    isWrongEpic: false,
+    problem: null,
+    isNewEpic: false,
+    lineId: record.type === 'line' && isLook(record) ? 'L14' : null,
+  }))
 
 export const missingShare = () => ({ exitCode: 75, stdout: '', stderr: 'not mounted' })
 
@@ -49,18 +61,24 @@ function memoryStore(on: On, stored: Record<string, unknown>) {
 
   return {
     has: (key: string) => slots.has(key),
+    get: (key: string) => slots.get(key)?.value,
+    delete: (key: string) => slots.delete(key),
+    set: (key: string, value: unknown) => slots.set(key, { value, version: (slots.get(key)?.version ?? 0) + 1 }),
     beat: (change: (value: unknown) => unknown) => {
       rival = change
     },
   }
 }
 
-type Options = { answer?: (command: Command) => Answer | Promise<Answer>; stored?: Record<string, unknown>; root?: () => string; hasPane?: boolean }
+type LooksAnswer = { count: number; lines: Look[] } | Partial<Ran>
+type Options = { answer?: (command: Command) => Answer | Promise<Answer>; stored?: Record<string, unknown>; root?: () => string; hasPane?: boolean; isNarrow?: boolean; looks?: (epic: string) => LooksAnswer | Promise<LooksAnswer> }
 
 // The engine beneath the plugin. `opened`: each pane that opened. `commands`: each run of `decisions-log`, oldest
-// first. Its answer is the one that `answer` gives, or success.
-export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane = true }: Options = {}) {
+// first. Its answer is the one that `answer` gives, or success. `lookRuns`: the arguments of each `looks` and `read` run,
+// which are not in `commands`: they run beside the calls.
+export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane = true, isNarrow = false, looks }: Options = {}) {
   const commands: Command[] = []
+  const lookRuns: string[] = []
   const opened: string[] = []
   const store = memoryStore(on, stored)
   const clock = mock.clock(on, { now: 1_000 })
@@ -72,9 +90,18 @@ export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane =
     if (!hasPane) return { deny: 'No pane.' }
     opened.push(e.id)
 
-    return { value: { isPlaced: true } }
+    return { value: { isPlaced: !isNarrow } }
   })
   on('process.run', async (_$, e) => {
+    const [, name, , epic, ...ids] = e.argv
+    if (name === 'looks' || name === 'read') {
+      lookRuns.push([name, epic, ...ids].join(' '))
+      const answered = name === 'read' ? {} : ((await looks?.(epic!)) ?? { count: 0, lines: [] })
+      const isRan = 'exitCode' in answered || name === 'read'
+      const ranLook = { exitCode: 0, stdout: isRan ? '' : JSON.stringify(answered), stderr: '', ...(isRan ? answered : {}) }
+
+      return { value: { ...ranLook, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     const stdin = e.init?.stdin
     const command = { argv: [...e.argv], entries: stdin ? (JSON.parse(stdin).entries as Entry[]) : [] }
     commands.push(command)
@@ -83,7 +110,7 @@ export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane =
     return { value: { ...ran, isStdoutTruncated: false, isStderrTruncated: false } }
   })
 
-  return { clock, commands, opened, store }
+  return { clock, commands, lookRuns, opened, store }
 }
 
 export const start = ($: Engine) => $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })

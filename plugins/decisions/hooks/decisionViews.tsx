@@ -1,13 +1,16 @@
 import { atom, read, update } from 'claude-code'
 import type { On, RenderElement } from 'claude-code'
 
-import { holdsLine, isLive, isStop, normaliseLineId, splitBody, splitTitle } from '../log/contract.ts'
-import type { Decision, DecisionOption, Reply } from '../types'
+import { holdsLine, isLive, isLook, isStop, normaliseLineId, plural, splitBody, splitTitle } from '../log/contract.ts'
+import type { Decision, DecisionOption, LogLine, Reply } from '../types'
+import { EMPTY_ACTS, openActs } from './acts'
 import { cardText } from './cardText'
-import { LIVE_COLOR, MARKS, PANE, REPLY_COLOR } from './constants'
+import { LIVE_COLOR, MARKS, PANE, REPLY_COLOR, TITLE_COLOR } from './constants'
 import { TOOL } from './decisionHooks'
 import { EMPTY_LEDGER, clauseText, groupDecisions, normaliseId, openInOrder, optionName, parseRequest, recommendationText } from './ledger'
-import { jump, jumpToReply, show, showReplies, toast } from './navigation'
+import { actRows, bandButtons, lookSection, yoursSection } from './lookViews'
+import { EMPTY_LOOKS, unreadCount } from './looks'
+import { jump, jumpToReply, openPane, show, showReplies, toast } from './navigation'
 import { EMPTY_REPLIES, replyTitle } from './replies'
 import { truncate } from './text'
 
@@ -17,10 +20,11 @@ type CardItem = { [field in 'id' | 'title' | 'body' | 'recommendation' | 'ruling
   options?: DecisionOption[]
   live?: boolean
 }
-const TITLE_COLOR = '#ffffff'
 
 // The engine reads an atom only from a const of the file that uses it.
 const ledger = atom({ plugin: 'decisions', key: 'ledger' } as const, EMPTY_LEDGER)
+const acts = atom({ plugin: 'decisions', key: 'acts' } as const, EMPTY_ACTS)
+const looks = atom({ plugin: 'decisions', key: 'looks' } as const, EMPTY_LOOKS)
 const replies = atom({ plugin: 'decisions', key: 'replies' } as const, EMPTY_REPLIES)
 const expanded = atom({ plugin: 'decisions', key: 'expanded' } as const, null)
 const showClosed = atom({ plugin: 'decisions', key: 'showClosed' } as const, false)
@@ -35,13 +39,20 @@ export function registerDecisionViews(on: On) {
     if (request.action === 'log') {
       return (
         <Box flexDirection="column">
-          {request.items.map(item => (
-            <Text dimColor>
-              · logged  {String(item.did ?? '')}  {String(item.ref ?? '')}
-            </Text>
-          ))}
+          {request.items.map(item => {
+            const isSeen = isLook(item as Pick<LogLine, 'look' | 'alarm'>)
+
+            return (
+              <Text dimColor={!isSeen}>
+                {isSeen ? `${MARKS.look} look` : '· logged'}  {String(item.did ?? '')}  {String(item.ref ?? '')}
+              </Text>
+            )
+          })}
         </Box>
       )
+    }
+    if (request.action === 'yours' || request.action === 'yours-done') {
+      return actRows($.ui.resolve(e), request, await read($, acts), e.props.tool_use_id)
     }
     const value = await read($, ledger)
     const raised = value.decisions.filter(decision => decision.mentions[0] === e.props.tool_use_id)
@@ -107,15 +118,26 @@ export function registerDecisionViews(on: On) {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const [value, answers] = await Promise.all([read($, ledger), read($, replies)])
+    const [value, seen, yours, answers] = await Promise.all([read($, ledger), read($, looks), read($, acts), read($, replies)])
     const open = openInOrder(value)
     const unread = answers.items.filter(reply => !reply.isRead)
-    if (e.props.hasSurvey || (open.length === 0 && unread.length === 0)) return next(e)
-    const { Box, Button, Text } = $.ui.resolve(e)
+    if (e.props.hasSurvey || open.length + unreadCount(seen) + openActs(yours).length + unread.length === 0) return next(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Button, Text } = ui
+    const others = bandButtons(ui, seen, yours, () => void openPane($, true))
+    if (unread.length > 0) {
+      others.push(
+        <Button key="band-unread" plain onPress={() => void showReplies($)}>
+          <Text color={REPLY_COLOR}>
+            {MARKS.reply} {unread.length} unread
+          </Text>
+        </Button>,
+      )
+    }
 
     return (
       <Box flexDirection="row" gap={1}>
-        {open.length > 0 ? <Text dimColor>{MARKS.open} Open:</Text> : null}
+        {open.length > 0 ? <Text dimColor>{MARKS.open} {plural(open.length, 'stop')}</Text> : null}
         {open.map(decision =>
           isLive(decision.title) ? (
             <Button key={`band-${decision.id}`} plain onPress={() => void show($, decision)}>
@@ -127,28 +149,26 @@ export function registerDecisionViews(on: On) {
             <Button key={`band-${decision.id}`} label={decision.id} plain onPress={() => void show($, decision)} />
           ),
         )}
-        {open.length > 0 && unread.length > 0 ? <Text dimColor>·</Text> : null}
-        {unread.length > 0 ? (
-          <Button key="band-unread" plain onPress={() => void showReplies($)}>
-            <Text color={REPLY_COLOR}>
-              {MARKS.reply} {unread.length} unread
-            </Text>
-          </Button>
-        ) : null}
+        {others.flatMap((button, index) => (open.length + index > 0 ? [<Text dimColor>·</Text>, button] : [button]))}
       </Box>
     )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Markdown, Text } = $.ui.resolve(e)
-    const [value, answers, shown, isClosedShown] = await Promise.all([
+    const ui = $.ui.resolve(e)
+    const { Box, Button, Markdown, Text } = ui
+    const [value, seen, yours, answers, shown, isClosedShown] = await Promise.all([
       read($, ledger),
+      read($, looks),
+      read($, acts),
       read($, replies),
       read($, expanded),
       read($, showClosed),
     ])
     const width = Math.max(10, e.props.bodyColumns - 2 * PANE_PAD_X)
-    if (value.decisions.length === 0 && answers.items.length === 0) {
+    const pane = { shown, width, now: await $.clock.now() }
+    const lists = [...lookSection($, ui, pane, seen), ...yoursSection($, ui, pane, yours)]
+    if (value.decisions.length + lists.length + answers.items.length === 0) {
       return (
         <Box paddingX={PANE_PAD_X}>
           <Text dimColor>No decisions in this worktree and no replies in this session.</Text>
@@ -320,6 +340,7 @@ export function registerDecisionViews(on: On) {
         {openGroup(<Text bold color={LIVE_COLOR}>Live in production · {live.length}</Text>, live, true)}
         {openGroup(<Text dimColor>Work waits · {work.length}</Text>, work, true)}
         {openGroup(<Text dimColor>Nothing waits · {nothing.length}</Text>, nothing, false)}
+        {lists}
         {closed('ruled', 'Ruled')}
         {closed('withdrawn', 'Withdrawn')}
         {replySection}

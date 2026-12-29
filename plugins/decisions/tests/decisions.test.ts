@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
+import { CLOSED_TTL_MS } from '../hooks/constants'
 import {
-  CLOSED_TTL_MS,
   EMPTY_LEDGER,
   apply as applyRequest,
   decisionText,

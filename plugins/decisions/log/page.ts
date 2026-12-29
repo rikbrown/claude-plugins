@@ -1,5 +1,6 @@
 import type { Alarm } from '../types/index.d.ts'
-import { KINDS, LIKELY_KINDS, holdsLine, isUrl, plural, splitTitle, stopWords } from './contract.ts'
+import { KINDS, LIKELY_KINDS, holdsLine, isLook, isUrl, plural, splitTitle, stopWords } from './contract.ts'
+import { numberByLine } from './digests.ts'
 import { openStops, raisesByClause } from './store.ts'
 import type { Run } from './digests.ts'
 import type { Epic, StoredLine, StoredRuling, StoredStop } from './store.ts'
@@ -13,19 +14,22 @@ const rank = (line: StoredLine) => (line.visible ? PASSED_AS_LIKELY : KINDS.inde
 // Visible lines first, then by kind; the newest line first inside one kind.
 const byRank = (left: StoredLine, right: StoredLine) => rank(left) - rank(right) || right.at - left.at
 
-export type Groups = { red: StoredLine[]; likely: StoredLine[]; routine: StoredLine[] }
+const isRed = (line: StoredLine) => line.alarm !== undefined
+
+export type Groups = { look: StoredLine[]; likely: StoredLine[]; routine: StoredLine[] }
 
 export function groupLines(lines: StoredLine[]): Groups {
-  const calm = lines.filter(line => line.alarm === undefined).sort(byRank)
+  const calm = lines.filter(line => !isLook(line)).sort(byRank)
 
   return {
-    red: lines.filter(line => line.alarm !== undefined).sort((left, right) => right.at - left.at),
+    look: lines.filter(isLook).sort((left, right) => Number(isRed(right)) - Number(isRed(left)) || right.at - left.at),
     likely: calm.filter(isLikely),
     routine: calm.filter(line => !isLikely(line)),
   }
 }
 
-export const inOrder = ({ red, likely, routine }: Groups) => [...red, ...likely, ...routine]
+export const inOrder = ({ look, likely, routine }: Groups) => [...look, ...likely, ...routine]
+export const redLines = ({ look }: Groups) => look.filter(isRed)
 
 export type Digest = { number: number; at: number; lines: StoredLine[] }
 
@@ -54,6 +58,20 @@ export const lastShown = (epic: Epic): Run | undefined =>
 
 const lineRulings = (epic: Epic) =>
   new Map(epic.rulings.map(ruling => [epic.numbers.get(Number(ruling.line.slice(1))), ruling]))
+
+// The look lines of each session in the whole epic, and how many of them the person ruled on.
+function looksBySession(epic: Epic): string[] {
+  const rulingOf = lineRulings(epic)
+  const looks = Map.groupBy(epic.lines.filter(isLook), line => line.session)
+
+  return [...looks]
+    .sort(([left], [right]) => (left < right ? -1 : 1))
+    .map(([session, lines]) => {
+      const ruled = lines.filter(line => rulingOf.has(line.id)).length
+
+      return `${session} ${lines.length}${ruled > 0 ? ` (${ruled} with a ruling)` : ''}`
+    })
+}
 
 export function newRulings(epic: Epic): StoredRuling[] {
   const shown = new Set(publishedRuns(epic).flatMap(run => run.end!.rulings))
@@ -148,22 +166,24 @@ export function pageHtml(name: string, epic: Epic, at: number, pictures: Readonl
   const groups = groupLines(fresh)
   const rulingOf = lineRulings(epic)
   const news = newsOf(epic)
-  const context: Context = { numberOf: new Map([...epic.numbers].map(([number, id]) => [id, number])), rulingOf, news, pictures }
+  const context: Context = { numberOf: numberByLine(epic.numbers), rulingOf, news, pictures }
   const row = (line: StoredLine) => lineHtml(line, context)
   const { live, work, nothing, all } = openStops(epic.stops)
   const example = inOrder(groups)[0]
   const raises = raisesByClause(epic.stops)
+  const looks = looksBySession(epic)
+  const red = redLines(groups)
   const counts = [
     `Digest ${earlier.length + 1}`,
     dateTime(at),
     plural(fresh.length, 'new line'),
-    ...(groups.red.length > 0 ? [`${groups.red.length} red`] : []),
+    ...(red.length > 0 ? [`${red.length} red`] : []),
     plural(all.length, 'open stop'),
     ...(live.length > 0 ? [`${live.length} live`] : []),
   ]
   const body = [
     section('Live in production', live.map(stopHtml)),
-    section('Red', groups.red.map(row)),
+    section('Look', groups.look.map(row)),
     section('Most likely to change', groups.likely.map(row)),
     section('Routine', groups.routine.map(row)),
     section('Open stops', [...work, ...nothing].map(stopHtml)),
@@ -186,6 +206,7 @@ export function pageHtml(name: string, epic: Epic, at: number, pictures: Readonl
     `<title>${escape(name)}</title><style>${STYLE}</style><main><h1>${escape(name)}</h1><p>${counts.join(' · ')}</p>`,
     example ? `<p>To change a line, answer with its number, such as "L${context.numberOf.get(example.id)}: undo it".</p>` : '',
     raises.length > 0 ? `<p>Raised in this epic: ${raises.map(([words, count]) => `${escape(words)} ${count}`).join(' · ')}</p>` : '',
+    looks.length > 0 ? `<p>Look lines of this epic: ${looks.map(escape).join(' · ')}</p>` : '',
     epic.damaged.length > 0 ? `<p>Not readable: ${epic.damaged.map(escape).join(', ')}</p>` : '',
     body ? `<section>${body}</section>` : '',
     ...folded,

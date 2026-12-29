@@ -2,7 +2,7 @@
 
 Claude acts on its own recommendation and logs the choice. It asks you only for a **stop**: a change that reaches users,
 data, people outside, the budget, privacy or one of your rulings. The plugin keeps a ledger of the stops, a log of the
-choices with a digest page, and the answers that Claude gives you.
+choices with a digest page, a list of the acts that only you can do, and the answers that Claude gives you.
 
 ## Stops
 
@@ -25,29 +25,60 @@ choices with a digest page, and the answers that Claude gives you.
   applies. A subagent cannot raise: it reports the stop to its session.
 - The tool gives the IDs (`D1`, `D2`, …), so Claude cannot use an ID that the ledger does not have.
 - The transcript draws each raised decision in full at the call, with its clause and its options as `D3a`, `D3b`.
-- The band above the prompt shows the open IDs. Click one to open it in the pane and jump to it.
+- The band above the prompt counts the open stops and shows their IDs. Click one to open it in the pane and jump to it.
 - The **Decisions** pane lists the open decisions. Ruled and withdrawn decisions are hidden until you click the
   `▸ Ruled` or `▸ Withdrawn` heading. Click a row to scroll the transcript to where Claude last raised or changed it,
   and to show or hide its full text. Click an option to put `D3a ` in the prompt. The pane closes when the last open
-  decision is ruled or withdrawn.
+  decision or yours item closes, and no unread look line and no reply is left in it.
 - The tool's `list` gives Claude the open decisions in full and the 5 latest closed ones in one line each. Claude asks
   for older closed decisions with `before`, and for a decision in full with `ids`.
-- `/decisions` shows or hides the pane. `/decisions D3` shows D3 and jumps to it.
+- `/decisions` shows or hides the pane. `/decisions D3` shows D3 and jumps to it. `/decisions L14` shows a look line, and
+  `/decisions Y3` a yours item.
+
+## Yours
+
+Some acts no agent can do: a command that only a person runs, a sign-in, a message that you send yourself, a payment, or
+access that only you have.
+
+- Claude lists such an act with the action `yours`: a title, the exact step, what waits on it, and which of the five
+  reasons applies (`command`, `sign-in`, `message`, `payment`, `access`). The step must have the form of its reason: a
+  command line, a URL or a host, `To <recipient>:` and the text, a URL or an amount, or `<system>:` and what to do there.
+- An item is one act that is already decided. A title that is a question and an item with options are refused: that is a
+  stop, or a choice of Claude's own. An item is no approval.
+- The band shows `☐ 2 yours`, and the pane lists the items under **Yours**, those that hold work first. Click a row to see
+  its step. The button under it puts `Y3 done ` in the prompt.
+- Claude closes an item with `yours-done`: `did` or `dropped`, with no text. An answer to a question goes elsewhere.
+- A call with the step of an open item lists nothing new: the item takes the new title and what it holds now. Claude rings
+  only when an item starts to hold work.
+- The IDs (`Y1`, `Y2`, …) never start again in a worktree. A closed item stays for 7 days.
 
 ## The log and the digest
 
 Each session and subagent logs a choice that had a second option: what it did, why, the other option, how to undo it, the
 reference and the kind. A line makes no card and no ring.
 
+A **look line** is a choice that you would want to see before the next digest. Claude sets `look` on it. A red line is one
+too, with no flag. It is a finished choice, not a question: nothing waits for your answer.
+
+- The band shows `◎ 3 look`, and the pane lists the unread look lines of the epic under **Look**, from each session and
+  machine that logs to it, with the session and the age.
+- Click a row to see why, the option not taken and the undo. The line is then read, in each session of the epic. Click it
+  again and it leaves the pane.
+- A look line gets its number when it is logged. The button under it puts `L14: ` in the prompt. Claude records your words
+  with `rule`, as for a line of a digest.
+- The plugin reads the look lines in the background: at the session start, after a prompt and after a turn, once a minute
+  at most, and at once after a look line or a ruling of this session. No prompt waits for the log.
+
 The log of an epic is a directory of small files, `<root>/<epic>/acted/`, that sessions on several machines share. The
 epic is a path such as `shop/previews`: Claude gives it once, and the plugin keeps it for the worktree. The root is
 `~/.shared`, or `DECISIONS_LOG_ROOT`. It must hold the file `.agent-share-ready`, which tells a mounted share from an
 empty mount point. To use a local directory as the root, make that file in it once.
 
-- `decisions-log digest` builds one static page and publishes it with your command: live open stops first, then red
-  lines (an owner waiver, drift from the plan, an eval that blocks), then the lines that you are most likely to change,
+- `decisions-log digest` builds one static page and publishes it with your command: live open stops first, then
+  the look lines with the red ones on top (an owner waiver, drift from the plan, an eval that blocks), then the lines that you are most likely to change,
   then the routine ones, then the other open stops of every session of the epic. A new or changed line has its
-  screenshot. Earlier digests are folded below.
+  screenshot. Earlier digests are folded below. The head counts the look lines of each session in the whole epic, and
+  those that got a ruling: many look lines with few rulings show that a session uses `look` too much.
 - A line stays new until a digest that shows it is published. When nothing changed, no page is built. One digest of an
   epic runs at a time.
 - Each line has a number. Answer with it, such as "L14: undo it". Claude records your words with `rule`, and the next
@@ -77,10 +108,13 @@ undo it
 EOF
 decisions-log show --epic shop/previews L14
 decisions-log stops '#12' ENG-34
+decisions-log looks --epic shop/previews
+decisions-log read --epic shop/previews L14
 decisions-log digest --epic shop/previews --publish 'publish-page "$1"'
 ```
 
-`stops` prints the open stops of every epic that name one of the references, as JSON.
+A line of `add` can also have `look: true`. `stops` prints the open stops of every epic that name one of the references,
+and `looks` the unread look lines, both as JSON. `read` marks look lines as read. The yours list has no shell form.
 
 `digest` runs the publish command with the directory of the page as `$1`, so a scheduled job needs no Claude session. The
 lines count as shown only when that command exits 0. The command and its child processes end after 5 minutes, or at a
@@ -125,7 +159,7 @@ Claude often answers a question and then does several screens of other work, so 
   stay at full brightness.
 
 One ledger for each worktree (the session's project root), kept across sessions, `/clear` and restarts. A ruled or
-withdrawn decision stays for 7 days. The IDs start again at `D1` when the ledger is empty.
+withdrawn decision stays for 7 days. The IDs start again at `D1` when the ledger is empty. The yours list is kept beside it.
 
 It is a Claude Code **mod**: a plugin of function hooks. Mods are an early-access feature, so a Claude Code update can
 change the API under it. Tested on Claude Code 2.1.358.
@@ -155,6 +189,16 @@ Pick **user** scope.
 - The search at a raise matches `#12` of two repositories, and shows 5 cards at most. Two machines that raise at the same
   moment can miss each other. When the log does not answer in 25 seconds, the result says that it was not searched. A
   card that version 0.3.0 wrote is matched on its title only.
+- The tool cannot see whether a text is a question. It refuses a look line, a red line and a yours title that end with
+  `?`, and a step with the wrong form. It takes "Kept A pending your approval". The form of a step catches only a plain
+  mistake: "confirm the plan" passes as a command, and "To decide: which one" passes as a message.
+- Only the session that you talk to keeps the yours list. The plugin refuses a subagent, but it cannot tell a builder
+  session from yours: the description of the tool states the rule.
+- The band shows a look line of another session at the next prompt or the next turn of this one, not before. One that
+  waits for a missing root is not in the band until it is written. The pane shows the newest 30 unread ones.
+- A session with version 0.5.0 or earlier does not know look lines and the yours list. It logs a line without `look`, and
+  its red line is in the digest but not in the band. Its digest shows a look line as a normal one, and a ruling that it
+  records does not mark the line read. It cannot change or delete the yours list.
 - An older session that replaces the title or the body of a card can remove `LIVE:` or `Holds:`.
 - While the root is missing, a second direction check of an epic is raised. The log refuses it when the root is back, and
   the next result says so.
