@@ -29,7 +29,7 @@ choices with a digest page, and the answers that Claude gives you.
 - The **Decisions** pane lists the open decisions. Ruled and withdrawn decisions are hidden until you click the
   `▸ Ruled` or `▸ Withdrawn` heading. Click a row to scroll the transcript to where Claude last raised or changed it,
   and to show or hide its full text. Click an option to put `D3a ` in the prompt. The pane closes when the last open
-  decision is ruled or withdrawn.
+  decision is ruled or withdrawn, unless it lists a reply or a message with `later`.
 - The tool's `list` gives Claude the open decisions in full and the 5 latest closed ones in one line each. Claude asks
   for older closed decisions with `before`, and for a decision in full with `ids`.
 - `/decisions` shows or hides the pane. `/decisions D3` shows D3 and jumps to it.
@@ -99,30 +99,41 @@ The command needs Node 22.18 or later.
 
 ## Replies
 
-Claude often answers a question and then does several screens of other work, so the answer is hard to find.
+Claude often answers a question and then does several screens of other work, or answers it later in a turn that a finished
+agent starts, so the answer is hard to find.
 
-- The last text of each turn that your prompt starts becomes a reply. The transcript draws it between two cyan rules,
-  as bright text on a dark teal background, with no side borders or padding, so a copied line holds only its text. The
-  top rule names the reply's ID (`R1`, `R2`, …) and the first line of your prompt. A turn that a notification starts,
-  such as a finished agent's, makes no reply.
-- A reply draws its own prose: headings, lists, and bold, code and links in a line. Code blocks and tables draw as
-  markdown. Italics and nested formatting show as written.
-- When Claude answers you and more work follows in the same turn, it calls the `reply` tool. The transcript draws that
-  answer in the same way, under a short form of your question that Claude writes.
-- The band above the prompt shows `↳ 2 unread` while a reply is unread. A click opens the pane, which lists the replies.
-  If the terminal is too narrow for the pane, the click jumps to the oldest unread reply.
-- A reply stays unread until you jump to it. One exception: when a turn ends with a reply and no row follows it, your
-  next prompt marks that reply read, because it was at the bottom of the screen. A later turn, such as one that a
-  finished agent starts, keeps it unread.
-- The pane lists this session's replies under **Replies**. Unread replies are bold. Click a row to jump to the reply and
-  to show or hide its text. `/decisions R2` does the same.
+- Each prompt that you write is a message with an ID (`M1`, `M2`, …), also one that you type while Claude works, and one
+  that runs a skill. The model sees the ID beside the prompt, with a cue that asks for the `reply` tool. A
+  notification, a scheduled prompt, a prompt of another session and a prompt that a plugin submits are no messages.
+- Claude answers a message with the `reply` tool, from any turn of the session. `to` names the message, or several. With no
+  `to`, the reply goes to the message that started the turn. In a turn that you did not start, it goes to the only open
+  message, else to the only one with `later`. In each other case the tool refuses, and lists the messages that it can take.
+- The transcript draws a reply between two cyan rules, as bright text on a dark teal background, with no side borders or
+  padding, so a copied line holds only its text. The top rule names the ID and the first line of your message. Headings,
+  lists, and bold, code and links in a line are drawn. Code blocks and tables draw as markdown. Italics and nested
+  formatting show as written.
+- When the answer waits on work, Claude calls the tool with `later`, a line that says what it waits on. The transcript
+  draws one dim line. The pane lists the message first, with that line and its age, until Claude replies or you
+  click **Dismiss**. The model gets the list again after a compaction and after a restart.
+- A message that holds only option names, such as `D3a D4b`, is a ruling and takes no reply.
+- The last text of a turn is no reply. A turn that ends with neither a reply nor `later` leaves the message with none: the
+  pane shows it dim, and a click jumps to the last text of that turn, which can hold the answer.
+- The band above the prompt shows `↳ 2 unread` while a reply is unread. A click opens the pane. If the terminal is too
+  narrow for the pane, the click jumps to the oldest unread reply.
+- A reply stays unread until you jump to it. One exception: when a turn ends with a reply, or with at most 600 characters
+  after it, your next prompt marks that reply read, because it was at the bottom of the screen. A later turn, such as
+  one that a finished agent starts, keeps it unread.
+- The pane lists the latest 30 messages of the session under **Replies**. Click a row to jump to the reply and to show or
+  hide its text. `/decisions M7` does the same.
 - `ctrl+x r`, or `/next-reply`, jumps to the oldest unread reply. With none unread, it jumps to the newest reply, then
-  to each older one in turn, and wraps round. The hint line under the prompt shows `↳ ctrl+x r`, cyan while a reply is
+  to each older one in turn, and wraps round. If the transcript cannot jump to the reply, the pane shows it. The hint line under the prompt shows `↳ ctrl+x r`, cyan while a reply is
   unread; a click does the same. Claude Code gives a plugin no keybinding action of its own, so the button borrows
   `diff:nextFile`, which only the diff dialog handles. Bind the chord under `Global` in `~/.claude/keybindings.json`:
   `"ctrl+x r": "diff:nextFile"`. While the diff dialog is open, the chord goes to the next file there.
 - Text that Claude writes before a tool call in the same turn draws dim. The last text of a turn and the reply boxes
   stay at full brightness.
+- The tool's `list` also gives Claude the messages that have no reply, and counts the messages with a reply, with `later`
+  and with neither.
 
 One ledger for each worktree (the session's project root), kept across sessions, `/clear` and restarts. A ruled or
 withdrawn decision stays for 7 days. The IDs start again at `D1` when the ledger is empty.
@@ -146,10 +157,15 @@ Pick **user** scope.
   opens the pane at any width.
 - A jump works only in the fullscreen layout, and only to a row in this session's transcript. A decision that a
   subagent or an earlier session raised has the full text in the pane but no row to jump to.
-- Replies belong to the session and its transcript: a restart or `--resume` starts with none. A reply from a subagent
-  is refused.
-- The dim text and the reply at the end of a turn need the rows from the time that the mod is loaded. A turn that runs
-  while the mod loads or reloads keeps its text bright and makes no reply at its end.
+- Messages and replies belong to the conversation: a restart, `--resume`, a fork and a compaction keep them, and `/clear`
+  starts with none. Those of version 0.4.0 are not kept. A reply from a subagent is refused.
+- The tool cannot tell an answer from an acknowledgement or a progress note. The counts of `list` show how Claude uses it.
+- Text that another program types into the terminal counts as yours.
+- The plugin keeps at most 10,000 characters of one message, and about 50,000 of all messages that wait on no answer. It
+  drops those with a read reply or none first, the oldest first. A reply that it dropped has no box: the transcript shows
+  the tool call. Only when more than about 90,000 characters are left does it cut the longest texts.
+- The dim text needs the rows from the time that the mod is loaded: the text of a turn that runs while the mod loads or
+  reloads stays bright. A reply at the bottom of the screen at a reload or a restart stays unread until you jump to it.
 - The tool cannot know whether a clause is true. The digest shows each stop with its clause and its reason, and counts the
   raises of the epic by clause.
 - The search at a raise matches `#12` of two repositories, and shows 5 cards at most. Two machines that raise at the same

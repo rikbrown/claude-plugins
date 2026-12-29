@@ -158,7 +158,7 @@ const paneOf = ($: Engine, surface: (typeof SURFACES)[number], bodyColumns = 60)
   })
 
 // The keys and the texts of the drawn nodes that match, in the order of the screen.
-const inOrder = async (view: Awaited<ReturnType<typeof paneOf>>, pattern: RegExp) =>
+const inOrder = async (view: Pick<Awaited<ReturnType<typeof paneOf>>, 'findAll'>, pattern: RegExp) =>
   (await view.findAll({ text: /./ })).flatMap(({ key, text }) => {
     const [, ...groups] = pattern.exec(key ?? text ?? '') ?? []
 

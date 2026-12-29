@@ -94,39 +94,50 @@ export type PendingEntry = { key: string; epic: string; record: LogRecord; isKep
 // the directory of the log that the last call named.
 export type Ledger = { next: number; decisions: Decision[]; epic: string | null; pending: PendingEntry[] }
 
-// One answer that Claude gave the person with the `reply` tool, in this session.
+// One answer that Claude gave with the `reply` tool.
 export type Reply = {
-  // `R1`, `R2`, …: the band's and the pane's label, and the argument of `/decisions R3`.
-  id: string
-  // The question or request that it answers: Claude's summary, or the first line of the person's prompt.
-  question: string | null
   // Markdown.
   text: string
-  // The tool_use_id of the call, or the uuid of the stored row whose text ended a turn: the row a jump reveals.
+  // The tool_use_id of the call: the row a jump reveals. An answer to two messages has one, stored with both.
   mention: string
   at: number
-  // False until the person jumps to it, or sends a prompt while it ends the transcript.
+  // False until the person jumps to it, or starts a turn while it is at the bottom of the transcript.
   isRead: boolean
 }
 
-// The reply that the last text of a turn makes, as its message draws it.
-export type AutoReplyMark = { id: string; question: string | null }
+// A prompt of the person that reached the model in this session.
+export type Message = {
+  // `M1`, `M2`, …: the `to` of the reply tool, and the argument of `/decisions M3`.
+  id: string
+  at: number
+  text: string
+  // Whether it holds only option names such as `D3a`. It then takes no reply.
+  isRuling: boolean
+  // `open` until the turn that it reached ends. `later` while its answer waits on work.
+  state: 'open' | 'later' | 'closed'
+  // What the answer waits on. Null in each other state.
+  waitsOn: string | null
+  // The tool_use_ids of the calls that gave it `later`, oldest first.
+  laterCalls: string[]
+  // The row a jump reveals while it has no reply: its own, then the last text of its turn.
+  row: string | null
+  replies: Reply[]
+}
 
-// `next` is the number of the next ID. The list keeps the newest replies only.
-export type Replies = { next: number; items: Reply[] }
+// `next` is the number of the next ID. `starters`: the messages that started the turn that runs now.
+export type Messages = { next: number; starters: string[]; items: Message[] }
 
 declare module 'claude-code' {
   interface PluginState {
     decisions: {
       ledger: Ledger
-      replies: Replies
+      messages: Shaped<Messages>
+      // The prompts of the person that did not reach the model yet, by message ID. One that they take back never does.
+      waiting: Record<string, string>
       // By `messageKey` of the message id: true for a main-thread text block that a tool call followed in the same
       // turn. Drawn dim.
       isNarration: StateFamily<boolean>
-      // By `messageKey` of the message id: the reply that the last text of a turn that the person's prompt started
-      // makes.
-      autoReply: StateFamily<AutoReplyMark | null>
-      // The decision or reply that the pane shows in full.
+      // The decision or message that the pane shows in full.
       expanded: string | null
       // Whether the pane lists ruled and withdrawn decisions; false at the start of each session.
       showClosed: boolean

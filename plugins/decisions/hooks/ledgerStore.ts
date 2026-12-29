@@ -4,12 +4,17 @@ import type { EngineInterface } from 'claude-code'
 import type { Ledger } from '../types'
 import { PANE } from './constants'
 import { EMPTY_LEDGER, isEmpty, prune, restore } from './ledger'
+import { readMessages } from './messageStore'
 
 // One store key a worktree: `ledger:<session root>`.
 export const STORE_PREFIX = 'ledger:'
 
-// The engine reads an atom only from a const of the file that uses it.
 const ledger = atom({ plugin: 'decisions', key: 'ledger' } as const, EMPTY_LEDGER)
+
+// The ledger as the pane shows it: `load` reads the stored one.
+export async function readLedger($: EngineInterface): Promise<Ledger> {
+  return read($, ledger)
+}
 
 export async function storeKey($: EngineInterface) {
   return STORE_PREFIX + (await $.session.root())
@@ -17,15 +22,18 @@ export async function storeKey($: EngineInterface) {
 
 const hasOpen = (value: Ledger) => value.decisions.some(decision => decision.status === 'open')
 
-// The pane closes when the last open decision closes. A pane opened while nothing is open stays.
 async function setLedger($: EngineInterface, value: Ledger) {
-  const before = await read($, ledger)
+  const before = await readLedger($)
   await update($, ledger, () => value)
   // The ledger is stored: a pane that does not close must not refuse the call.
-  if (hasOpen(before) && !hasOpen(value)) await closePane($).catch(() => undefined)
+  await closeDonePane($, before, value).catch(() => undefined)
 }
 
-async function closePane($: EngineInterface) {
+// The pane closes when the last open decision closes and it lists no reply, and no message with `later`. A pane opened
+// while nothing is open stays.
+async function closeDonePane($: EngineInterface, before: Ledger, value: Ledger) {
+  if (!hasOpen(before) || hasOpen(value)) return
+  if ((await readMessages($)).items.some(({ state, replies }) => state === 'later' || replies.length > 0)) return
   if ((await $.ui.panes()).some(pane => pane.id === PANE)) await $.ui.close({ id: PANE })
 }
 

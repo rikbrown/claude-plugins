@@ -1,13 +1,27 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { Decision, Reply } from '../types'
+import type { Decision, Message } from '../types'
 import { PANE } from './constants'
-import { EMPTY_REPLIES, drawnMessageId, markRead, nextReply } from './replies'
+import { changeMessages, readMessages } from './messageStore'
+import { answerable, answersOf, drawnMessageId, markRead, nextAnswer } from './replies'
 
-// The engine reads an atom only from a const of the file that uses it.
-const replies = atom({ plugin: 'decisions', key: 'replies' } as const, EMPTY_REPLIES)
 const expanded = atom({ plugin: 'decisions', key: 'expanded' } as const, null)
+
+export async function readExpanded($: EngineInterface): Promise<string | null> {
+  return read($, expanded)
+}
+
+export async function toggleExpanded($: EngineInterface, id: string) {
+  await update($, expanded, shown => (shown === id ? null : id))
+}
+
+// Opens the pane with the full text of this decision or message.
+async function expand($: EngineInterface, id: string): Promise<boolean> {
+  await update($, expanded, () => id)
+
+  return openPane($, true)
+}
 
 export async function openPane($: EngineInterface, isAsked: boolean): Promise<boolean> {
   const { isPlaced } = await $.ui.open({ id: PANE, title: 'Decisions' })
@@ -29,31 +43,11 @@ export async function togglePane($: EngineInterface): Promise<boolean> {
   return openPane($, true)
 }
 
-// Scrolls the transcript to the newest row that raised or changed the decision. Works only for a press or a command.
-export async function jump($: EngineInterface, decision: Decision, which: 'raised' | 'latest'): Promise<string | null> {
-  const requestId = which === 'raised' ? decision.mentions[0] : decision.mentions.at(-1)
-  if (!requestId) return `${decision.id} was raised by a subagent: no row to jump to.`
-  try {
-    const { deny } = await $.ui.scroll({ to: { requestId }, block: 'start' })
-
-    return deny ? `${decision.id}: no row in this transcript (${deny})` : null
-  } catch (error) {
-    return `${decision.id}: jump failed (${error instanceof Error ? error.message : String(error)})`
-  }
-}
-
-export async function show($: EngineInterface, decision: Decision) {
-  await update($, expanded, () => decision.id)
-  await openPane($, true)
-  toast($, await jump($, decision, 'latest'))
-}
-
-export async function jumpToReply($: EngineInterface, reply: Reply): Promise<string | null> {
-  await update($, replies, value => markRead(value, reply.id))
-  // A message's row is drawn under its full uuid or under `drawnMessageId`, which differs between sessions.
-  const targets = reply.mention === drawnMessageId(reply.mention) ? [reply.mention] : [reply.mention, drawnMessageId(reply.mention)]
-  let problem = ''
-  for (const requestId of new Set(targets)) {
+// Scrolls the transcript to the first of these rows that it draws. Works only for a press or a command. Returns what
+// went wrong.
+async function reveal($: EngineInterface, id: string, rows: string[]): Promise<string | null> {
+  let problem = 'no row to jump to'
+  for (const requestId of rows) {
     try {
       const { deny } = await $.ui.scroll({ to: { requestId }, block: 'start' })
       if (!deny) return null
@@ -63,31 +57,64 @@ export async function jumpToReply($: EngineInterface, reply: Reply): Promise<str
     }
   }
 
-  return `${reply.id}: ${problem}`
+  return `${id}: ${problem}`
 }
 
-export async function findReply($: EngineInterface, id: string): Promise<Reply | undefined> {
-  return (await read($, replies)).items.find(reply => reply.id === id)
+// To the newest row that raised or changed the decision, or to the one that raised it.
+export async function jump($: EngineInterface, decision: Decision, which: 'raised' | 'latest'): Promise<string | null> {
+  const row = which === 'raised' ? decision.mentions[0] : decision.mentions.at(-1)
+
+  return row ? reveal($, decision.id, [row]) : `${decision.id} was raised by a subagent: no row to jump to.`
 }
 
-export async function showReply($: EngineInterface, reply: Reply) {
-  await update($, expanded, () => reply.id)
-  await openPane($, true)
-  toast($, await jumpToReply($, reply))
+export async function show($: EngineInterface, decision: Decision) {
+  await expand($, decision.id)
+  toast($, await jump($, decision, 'latest'))
 }
 
-// The reply that `/next-reply` last jumped to: the next press goes to the one before it. A reload clears it.
+// To the oldest unread reply of the message, else its latest one. With no reply, to where the answer can be. The pane
+// shows each reply of the message, so all of them are read.
+export async function jumpToMessage($: EngineInterface, { id, state, laterCalls, row, replies }: Message): Promise<string | null> {
+  const reply = replies.find(({ isRead }) => !isRead) ?? replies.at(-1)
+  if (replies.some(({ isRead }) => !isRead)) await changeMessages($, messages => markRead(messages, replies.map(({ mention }) => mention)))
+  if (reply) return reveal($, id, [reply.mention])
+  if (state === 'later') return reveal($, id, laterCalls.slice(-1))
+
+  // A message's row is drawn under its full uuid or under `drawnMessageId`, which differs between sessions.
+  return reveal($, id, row === null ? [] : [row, drawnMessageId(row)])
+}
+
+export async function findMessage($: EngineInterface, id: string): Promise<Message | undefined> {
+  return answerable(await readMessages($)).find(message => message.id === id)
+}
+
+export async function showMessage($: EngineInterface, message: Message) {
+  await expand($, message.id)
+  toast($, await jumpToMessage($, message))
+}
+
+// The answer that `/next-reply` last jumped to: the next press goes to the one before it. A reload clears it.
 let lastJumped: string | null = null
 
+// Another conversation gives the same IDs to other messages.
+export async function forgetPlace($: EngineInterface) {
+  lastJumped = null
+  await update($, expanded, () => null)
+}
+
 export async function jumpToNextReply($: EngineInterface) {
-  const reply = nextReply((await read($, replies)).items, lastJumped)
-  if (!reply) {
+  const answer = nextAnswer(answersOf(await readMessages($)), lastJumped)
+  if (!answer) {
     $.ui.toast('No replies in this session.')
 
     return
   }
-  lastJumped = reply.id
-  toast($, await jumpToReply($, reply))
+  lastJumped = answer.mention
+  const problem = await reveal($, answer.ids.join(' '), [answer.mention])
+  // With no row to jump to, the pane shows the answer. One that neither shows stays unread.
+  const isShown = problem === null || (await expand($, answer.ids[0]!))
+  if (isShown && !answer.isRead) await changeMessages($, messages => markRead(messages, [answer.mention]))
+  toast($, problem)
 }
 
 // Opens the pane, which lists the replies. A terminal too narrow for the pane jumps to the oldest unread reply instead.

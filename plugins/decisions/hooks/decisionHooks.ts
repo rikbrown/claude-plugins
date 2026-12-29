@@ -1,10 +1,10 @@
 import type { On } from 'claude-code'
 
 import { answerChange, answerList, answerLog } from './decisionActions'
-import { normaliseId, parseRequest } from './ledger'
+import { parseDecisionId, parseRequest } from './ledger'
 import { load } from './ledgerStore'
-import { findReply, show, showReply, togglePane } from './navigation'
-import { normaliseReplyId, replyTitle } from './replies'
+import { findMessage, show, showMessage, togglePane } from './navigation'
+import { firstLine, parseMessageId } from './replies'
 
 export const TOOL = 'mcp__decisions__decisions'
 export const COMMAND = 'decisions'
@@ -22,7 +22,7 @@ export function registerDecisionHooks(on: On) {
     const call = { id: e.tool_use_id, mention: isSubagent ? null : e.tool_use_id }
     switch (request.action) {
       case 'list':
-        return answerList($, request.query)
+        return answerList($, request.query, isSubagent)
       case 'log':
         return answerLog($, request, call)
       default:
@@ -37,16 +37,16 @@ export function registerDecisionHooks(on: On) {
 
       return { text: isOpen ? 'Decisions pane opened.' : 'Decisions pane closed.' }
     }
-    const replyId = normaliseReplyId(arg)
-    if (replyId) {
-      const reply = await findReply($, replyId)
-      if (!reply) return { text: `${replyId} is not among this session's replies.` }
-      await showReply($, reply)
+    const messageId = parseMessageId(arg)
+    if (messageId) {
+      const message = await findMessage($, messageId)
+      if (!message) return { text: `${messageId} is not among this session's latest messages.` }
+      await showMessage($, message)
 
-      return { text: `${reply.id}: ${replyTitle(reply)}` }
+      return { text: `${message.id}: ${firstLine(message.text)}` }
     }
-    const id = normaliseId(arg)
-    if (!id) return { text: `Usage: /${COMMAND} [D3 | R2]` }
+    const id = parseDecisionId(arg)
+    if (!id) return { text: `Usage: /${COMMAND} [D3 | M7]` }
     const decision = (await load($)).decisions.find(candidate => candidate.id === id)
     if (!decision) return { text: `${id} is not in this worktree's ledger.` }
     await show($, decision)

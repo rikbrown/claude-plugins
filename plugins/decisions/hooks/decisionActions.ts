@@ -20,7 +20,9 @@ import {
 } from './ledger'
 import type { ChangeRequest, ListQuery, LogEntry, LogRequest } from './ledger'
 import { change, load, storeKey } from './ledgerStore'
+import { readMessages } from './messageStore'
 import { openPane } from './navigation'
+import { messagesText } from './replies'
 import { liveText, raisedTexts } from './sameWork'
 
 type Answer = { result: string } | { deny: string }
@@ -53,9 +55,13 @@ async function send($: EngineInterface, call: Call, entries: LogEntry[], raised:
   return { ...written, isRefused }
 }
 
-export async function answerList($: EngineInterface, { epic: named, ...query }: ListQuery): Promise<Answer> {
+export async function answerList($: EngineInterface, { epic: named, ...query }: ListQuery, isSubagent: boolean): Promise<Answer> {
   const ledger = await load($)
-  if (query.ids === null) return { result: listText(ledger, query) }
+  if (query.ids === null) {
+    const messages = query.before === null && !isSubagent ? messagesText(await readMessages($)) : null
+
+    return { result: [listText(ledger, query), ...(messages === null ? [] : [messages])].join('\n\n') }
+  }
   const lines = query.ids.filter(id => id.startsWith('L'))
   const decisions = query.ids.filter(id => !id.startsWith('L'))
   const epic = named ?? ledger.epic

@@ -19,7 +19,7 @@ export const register: Register = on => {
     await $.command.register({
       name: COMMAND,
       description:
-        'Show or hide the Decisions pane; `/decisions D3` shows D3, `/decisions R2` shows reply R2, and each jumps to its row',
+        'Show or hide the Decisions pane; `/decisions D3` shows D3, `/decisions M7` shows your message M7 and its replies, and each jumps to its row',
     })
     await $.command.register({
       name: NEXT_REPLY_COMMAND,
