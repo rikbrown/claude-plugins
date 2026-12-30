@@ -563,7 +563,7 @@ export function writtenText(epic: string, records: (LogLine | LinkRecord)[], wri
   if (refusals.size > 0) {
     const refused = [...refusals].map(([index, reason]) => `Item ${index + 1}: ${reason}`)
     const state = `${others === 1 ? 'is' : 'are'} ${problem === null ? words.done : 'kept'}`
-    const rest = others === 0 ? [] : [`The other ${plural(others, words.record)} ${state}: send only the refused again.`]
+    const rest = others === 0 ? [] : [`The other ${plural(others, words.record)} ${state}: do not send ${others === 1 ? 'it' : 'them'} again.`]
 
     return { deny: [words.refused, ...refused, ...rest, look, place].filter(Boolean).join(' ') }
   }

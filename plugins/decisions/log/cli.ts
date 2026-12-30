@@ -36,7 +36,7 @@ function ask(job: Job, limitMs: number): Promise<Answer> {
   return promise.finally(() => clearTimeout(timer))
 }
 
-// Longer than each URL that a link takes, so a line that is cut here is none.
+// Longer than each URL that a link takes, with its colours: a longer line is none.
 const LINE_MAX = 4000
 // A process that left the group of the publish command can hold its output open.
 const OUTPUT_GRACE_MS = 1000
@@ -45,8 +45,12 @@ const OUTPUT_GRACE_MS = 1000
 function urlFinder() {
   const decoder = new StringDecoder('utf8')
   let rest = ''
+  let isTooLong = false
   let url: string | null = null
   const take = (line: string) => {
+    const isWhole = !isTooLong && line.length <= LINE_MAX
+    isTooLong = false
+    if (!isWhole) return
     const text = stripVTControlCharacters(line).trim()
     if (isPageUrl(text)) url = text
   }
@@ -54,11 +58,15 @@ function urlFinder() {
   return {
     add(chunk: Buffer) {
       const lines = (rest + decoder.write(chunk)).split(/[\r\n]/)
-      rest = lines.pop()!.slice(0, LINE_MAX)
+      rest = lines.pop()!
       lines.forEach(take)
+      if (rest.length > LINE_MAX) {
+        rest = ''
+        isTooLong = true
+      }
     },
     end(): string | null {
-      take(rest)
+      take(rest + decoder.end())
 
       return url
     },
@@ -67,8 +75,9 @@ function urlFinder() {
 
 type Published = { failure: string | null; url: string | null }
 
-// `failure`: why the publish failed, or null. `url`: the last line of its output that is a page URL. The command gets a process group of its own, so that the time limit and a signal end
-// its children too. Only a SIGKILL of this process leaves them, with no time limit.
+// `failure`: why the publish failed, or null. `url`: the last line of its output that is a page URL. The command gets a
+// process group of its own, so that the time limit and a signal end its children too. Only a SIGKILL of this process
+// leaves them, with no time limit.
 function runPublish(command: string, directory: string, stop: AbortSignal): Promise<Published> {
   if (stop.aborted) return Promise.resolve({ failure: 'did not start: a signal stopped the digest', url: null })
   const { promise, resolve } = Promise.withResolvers<Published>()
@@ -87,13 +96,23 @@ function runPublish(command: string, directory: string, stop: AbortSignal): Prom
   }
   stop.addEventListener('abort', kill)
   const timer = setTimeout(kill, PUBLISH_LIMIT_MS)
+  let isRead = true
+  const resume = () => child.stdout.resume()
   child.stdout.on('data', (chunk: Buffer) => {
-    process.stdout.write(chunk)
     finder.add(chunk)
+    // A caller that reads slowly holds the command back, as with an output that the command inherits.
+    if (isRead && !process.stdout.write(chunk) && child.exitCode === null && child.signalCode === null) child.stdout.pause()
+  })
+  process.stdout.on('drain', resume)
+  // A caller that stops reading must not end this process before the digest has its end.
+  process.stdout.on('error', () => {
+    isRead = false
+    resume()
   })
   child.on('error', error => resolve({ failure: `did not start: ${error.message}`, url: null }))
   child.on('exit', () => {
     kill()
+    resume()
     setTimeout(() => child.stdout.destroy(), OUTPUT_GRACE_MS).unref()
   })
   child.on('close', (code, signal) => resolve({ failure: code === 0 ? null : `ended with ${code ?? signal}`, url: finder.end() }))
@@ -116,17 +135,15 @@ async function run(argv: string[]): Promise<Answer> {
   const answer = await ask({ argv }, BUILD_LIMIT_MS)
   if (!answer.built) return answer
   const { directory, publish, end } = answer.built
-  // A caller that stops reading must not end this process before the digest has its end.
-  process.stdout.on('error', () => undefined)
   const { failure, url } = await runPublish(publish, directory, stop)
   await rm(directory, { recursive: true, force: true })
-  const ended = await ask({ end: { ...end, outcome: failure === null ? 'published' : 'failed', ...(url === null ? {} : { url }) } }, LIMIT_MS)
+  const ended = await ask({ end: { ...end, outcome: failure === null ? 'published' : 'failed', url } }, LIMIT_MS)
   if (failure !== null) return { exitCode: 1, text: `The publish command ${failure}. The lines stay new.` }
   if (ended.exitCode !== 0) {
     return { ...ended, text: `The page is published, but its lines stay new: ${ended.text}` }
   }
 
-  const recorded = url === null ? 'No line of the output is an https URL, so no URL of the page is recorded.' : `The recorded URL of the page: ${url}`
+  const recorded = url === null ? 'No line of the output is an https URL: the link of the page stays as it was.' : `The recorded URL of the page: ${url}`
 
   return { exitCode: 0, text: `${answer.text}\nPublished.\n${recorded}` }
 }
@@ -135,7 +152,7 @@ async function run(argv: string[]): Promise<Answer> {
 const ADVICE: Record<string, string> = {
   add: ' Continue the work, and log again later.',
   rule: ' Continue the work, and record the ruling again later.',
-  link: ' Continue the work, and register the link again later.',
+  link: ' Continue the work, and send the link again later.',
   links: ' Try again later.',
   show: ' Try again later.',
   digest: ' Run digest again later.',

@@ -1,27 +1,11 @@
-import type { EngineInterface, RenderElement } from 'claude-code'
+import type { RenderElement } from 'claude-code'
 
 import type { PageList } from '../types'
+import { separated, widthOf } from './band'
+import type { Cell, Ui } from './band'
 import { digestText, linkLabel, placeLinks } from './pages'
 
-type Ui = ReturnType<EngineInterface['ui']['resolve']>
-
-// One cell of the band. `text`: what the element draws, so that the width of the band is known.
-export type Cell = { text: string; element: RenderElement }
-
-const CELL_GAP = 1
 const LINK_PLACES = [3, 2]
-
-export const widthOf = (cells: Cell[]) => cells.reduce((width, { text }) => width + text.length + CELL_GAP, 0)
-
-// `isAfterCells`: a dot also comes before the first of them.
-export const separated = ({ Text }: Ui, cells: Cell[], isAfterCells = false): Cell[] =>
-  cells.flatMap((cell, index) => (isAfterCells || index > 0 ? [{ text: '·', element: <Text dimColor>·</Text> }, cell] : [cell]))
-
-export const cellRow = ({ Box }: Ui, cells: Cell[], flexShrink = 1) => (
-  <Box flexDirection="row" gap={CELL_GAP} flexShrink={flexShrink}>
-    {cells.map(({ element }) => element)}
-  </Box>
-)
 
 // The page links that fit in `room` columns. None when two places do not fit: the links leave the band before a count.
 export function linkCells(ui: Ui, { items }: PageList, room: number, open: () => void): Cell[] {
@@ -63,7 +47,7 @@ export function pageGroup({ Box, Link, Text }: Ui, { items }: PageList, now: num
       <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
         <Text bold>{name.padEnd(width)}</Text>
         <Text>
-          <Link href={url} label={url} />
+          <Link href={url} />
         </Text>
         {digest ? <Text dimColor>{digestText(digest, now)}</Text> : null}
       </Box>

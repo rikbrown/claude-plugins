@@ -139,7 +139,8 @@ The command needs Node 22.18 or later.
 ## Page links
 
 An epic has pages that you open often, such as its progress page and the page of its digests. The band above the prompt
-shows them at its right end, in each session of the epic: `Ledger ↗ · Choices ↗`. A click opens the page.
+shows them at its right end, in each session of the epic: `Ledger ↗ · Choices ↗`. A name opens its page as your terminal
+opens a link, such as with a ⌘-click or a Ctrl-click.
 
 - The coordinator of the epic registers a page once with the action `link`: a `name` of at most 20 characters and an
   https `url`. The same name replaces the URL, and an item with no `url` removes the link. `list` gives Claude the links.
@@ -238,13 +239,14 @@ Pick **user** scope.
 - A session with version 0.5.0 or earlier does not know look lines and the yours list. It logs a line without `look`, and
   its red line is in the digest but not in the band. Its digest shows a look line as a normal one, and a ruling that it
   records does not mark the line read. It cannot change or delete the yours list.
-- A session with version 0.6.0 or earlier shows no links, and its digest records no URL. A new link of another session is
+- A session with version 0.6.0 or earlier shows no links and drops a link that waits for a missing root. Its digest
+  records no URL, and `Choices` keeps the number of the last digest of a newer version. A new link of another session is
   in the band at the next prompt or the next turn of this one.
 - A terminal without hyperlinks shows the URL after the name of a link, and cuts it at the edge of the band. The plugin
   does not check that a URL answers, and does not say how old a registered link is.
-- The publish command writes to a pipe, not to the terminal: a tool that draws colours or a progress bar only on a
-  terminal leaves them out. Only its standard output is searched for the URL: add `2>&1` when it prints the URL as an
-  error text.
+- The standard output of the publish command is a pipe, not the terminal: a tool that draws colours or a progress bar
+  only on a terminal leaves them out. Only this output is searched for the URL: add `2>&1` when the command prints the
+  URL as an error text.
 - An older session that replaces the title or the body of a card can remove `LIVE:` or `Holds:`.
 - While the root is missing, a second direction check of an epic is raised. The log refuses it when the root is back, and
   the next result says so.

@@ -193,9 +193,13 @@ export function textError(field: keyof typeof LIMITS, value: unknown, included =
 
 const CONTROL = /[\p{C}\p{Zl}\p{Zp}]/u
 
-// A URL that the band can open. Only a terminal opens another scheme than https.
-export const isPageUrl = (value: unknown): value is string =>
-  typeof value === 'string' && value.length <= LIMITS.url && value.startsWith('https://') && isUrl(value) && !CONTROL.test(value)
+// A URL that the band can open. Only a terminal opens another scheme than https. The engine refuses a whole band or pane
+// with a link of more than 2048 characters in its encoded form.
+export function isPageUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || !value.startsWith('https://') || !isUrl(value) || CONTROL.test(value)) return false
+
+  return URL.canParse(value) && Math.max(value.length, new URL(value).href.length) <= LIMITS.url
+}
 
 // One change of a page link from the model's or the shell's fields, or from a stored record.
 export function parseLink({ name, url = null }: Record<string, unknown>, common: Common): LinkRecord | { error: string } {
@@ -204,7 +208,7 @@ export function parseLink({ name, url = null }: Record<string, unknown>, common:
   if (error !== null) return { error }
   if (CONTROL.test(trimmed as string)) return { error: 'name must be one line of plain text.' }
   if (url !== null && !isPageUrl(url)) {
-    return { error: `url must be an https URL of at most ${LIMITS.url} characters. To remove the link, give no url.` }
+    return { error: `url must be an https URL of at most ${LIMITS.url} characters in its encoded form. To remove the link, give no url.` }
   }
 
   return { type: 'link', ...common, name: trimmed as string, url }

@@ -11,7 +11,7 @@ import type { LogRecord } from '../types/index.d.ts'
 import { ALARMS, EPIC_HELP, KINDS, SHARE_MISSING_EXIT, isEpic, isRef, parseLine, parseLineId, parseLink, plural, splitTitle } from './contract.ts'
 import type { Entry } from './contract.ts'
 import { endRun, giveNumbers, numberByLine, startRun } from './digests.ts'
-import type { RunEnd } from './digests.ts'
+import type { DigestPage, RunEnd } from './digests.ts'
 import { ShareMissing, readAll } from './files.ts'
 import { dateTime, groupLines, inOrder, lastShown, newRulings, newsOf, pageHtml, redLines, splitDigests } from './page.ts'
 import { epicPages, findStops, logRoot, openStops, readEpic, readLooks, readPicture, shotPath, stateHash, unreadLooks, writeEntries } from './store.ts'
@@ -55,11 +55,12 @@ const USAGE = `usage:
       The page links, as JSON.
   decisions-log write     entries as JSON on stdin (the decisions tool)`
 
-type End = Omit<RunEnd, 'latest'> & { epic: string; number: number }
+// `url`: the page URL that the publish command printed, or null.
+type End = Omit<RunEnd, 'latest'> & { epic: string; number: number; url: string | null; page: Omit<DigestPage, 'url'> }
 // `end`: the publish command of a digest ended.
 export type Job = { argv: string[] } | { end: End }
 // `built`: the page that the command must publish, with the shell command `publish`, before it sends the `end`.
-type Page = { directory: string; publish: string; end: Omit<End, 'outcome'> }
+type Page = { directory: string; publish: string; end: Omit<End, 'outcome' | 'url'> }
 export type Answer = { exitCode: number; text: string; built?: Page }
 
 class Refusal extends Error {}
@@ -125,7 +126,7 @@ function idleText(name: string, epic: Epic): string | null {
   return `Nothing changed in ${name} since digest ${earlier.length}, ${dateTime(earlier.at(-1)!.at)}. No page was built.`
 }
 
-type Built = { directory: string; lines: string[]; rulings: string[]; text: string }
+type Built = { directory: string; lines: string[]; rulings: string[]; text: string; digest: number }
 
 async function buildPage(name: string, found: Epic): Promise<Built> {
   const root = logRoot()
@@ -154,8 +155,9 @@ async function buildPage(name: string, found: Epic): Promise<Built> {
   const numberOf = numberByLine(epic.numbers)
   const red = redLines(groups)
   const { live, all } = openStops(epic.stops)
+  const digest = earlier.length + 1
   const summary = [
-    `Digest ${earlier.length + 1} of ${name}.`,
+    `Digest ${digest} of ${name}.`,
     `New lines: ${lines.length}. Look: ${groups.look.length}. Red: ${red.length}. Open stops: ${all.length}.`,
     ...live.map(({ decision, title }) => `Live ${decision}: ${splitTitle(title).text}`),
     ...red.map(line => `Red L${numberOf.get(line.id)}: ${line.did}`),
@@ -165,7 +167,7 @@ async function buildPage(name: string, found: Epic): Promise<Built> {
     ...epic.damaged.map(file => `Not readable: ${file}`),
   ]
 
-  return { directory, lines, rulings: newRulings(epic).map(ruling => ruling.id), text: summary.join('\n') }
+  return { directory, lines, rulings: newRulings(epic).map(ruling => ruling.id), text: summary.join('\n'), digest }
 }
 
 async function digest(epic: string, publish: string): Promise<Pick<Answer, 'text' | 'built'>> {
@@ -177,7 +179,7 @@ async function digest(epic: string, publish: string): Promise<Pick<Answer, 'text
     const minutes = Math.ceil(run.freeInMs / 60_000)
     throw new Error(`Another digest of ${epic} is running. If it stopped, a new one can start in ${plural(minutes, 'minute')}.`)
   }
-  const { number } = run
+  const { number, at } = run
   const end = (outcome: RunEnd['outcome'], state: string) =>
     endRun(root, epic, number, { outcome, lines: [], rulings: [], state })
   let state = ''
@@ -191,9 +193,10 @@ async function digest(epic: string, publish: string): Promise<Pick<Answer, 'text
 
       return { text: isIdle }
     }
-    const { directory, text, ...shown } = await buildPage(epic, found)
+    const { directory, text, digest: count, ...shown } = await buildPage(epic, found)
+    const page = { number: count, at, shown: found.lines.length }
 
-    return { text, built: { directory, publish, end: { epic, number, state, ...shown } } }
+    return { text, built: { directory, publish, end: { epic, number, state, page, ...shown } } }
   } catch (error) {
     await end('failed', state).catch(() => undefined)
     throw error
@@ -294,8 +297,8 @@ async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'buil
   return digest(epic, values.publish)
 }
 
-async function end({ epic, number, ...fields }: End): Promise<string> {
-  if (!(await endRun(logRoot(), epic, number, fields))) {
+async function end({ epic, number, url, page, ...fields }: End): Promise<string> {
+  if (!(await endRun(logRoot(), epic, number, fields, { ...page, url }))) {
     throw new Error('a newer digest started before this one ended.')
   }
 

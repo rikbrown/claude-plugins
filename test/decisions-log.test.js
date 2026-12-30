@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { SHARE_MISSING_EXIT, groupOpen, isLook, parseLine, parseLineId, refsOf } from '../plugins/decisions/log/contract.ts';
+import { SHARE_MISSING_EXIT, groupOpen, isLook, isPageUrl, parseLine, parseLineId, refsOf } from '../plugins/decisions/log/contract.ts';
 import { endRun, startRun } from '../plugins/decisions/log/digests.ts';
 import { currentStops, readEpic, stateHash, writeEntries } from '../plugins/decisions/log/store.ts';
 
@@ -978,6 +978,9 @@ test('a link with a wrong name or URL is refused, and so is the removal of an un
   }
   assert.deepEqual(readdirSync(root), ['.agent-share-ready']);
   await link('Ledger', LEDGER);
+  await link('Plan', PLAN);
+  await link('Plan');
+  assert.match((await link('Plan')).stderr, /^Plan is not a registered link/);
   assert.match((await link('Ledgr')).stderr, /Registered: Ledger\.$/);
   rmSync(join(root, '.agent-share-ready'));
   assert.deepEqual([(await link('Plan', PLAN)).code, (await log(['links', '--epic', EPIC])).code], [75, 75]);
@@ -990,6 +993,30 @@ test('30 writers at once lose no link', withRoot(async ({ log }) => {
   assert.deepEqual((await links()).map(({ name }) => name).sort(), names.toSorted());
 }));
 
+test('a kept change that races with a later one does not replace it', withRoot(async ({ root, log }) => {
+  for (let index = 0; index < 20; index += 1) {
+    const name = 'Page ' + index;
+    await Promise.all([refusalOf(root, linkRecord(name, PLAN, 1000), true), refusalOf(root, linkRecord(name, LEDGER, 2000))]);
+  }
+  assert.ok((await linker(log).links()).every(({ url }) => url === LEDGER));
+}));
+
+test('a URL that the engine cannot draw or open is no page URL', () => {
+  const page = path => 'https://example.test/' + path;
+  for (const url of [page(''), page('é'.repeat(300)), page('?q=%20#top')]) assert.ok(isPageUrl(url), url);
+  const bad = [page('é'.repeat(338)), page('x'.repeat(2000)), 'https://[invalid', 'https://<host>/path', 'https://example.test:99999/', 'http://example.test/', page('a\u202eb')];
+  for (const url of bad) assert.ok(!isPageUrl(url), url);
+});
+
+test('a long line of the output is no URL, also when it comes in parts', withRoot(async ({ add, log }) => {
+  await add();
+  const script = `const wait = () => new Promise(done => setTimeout(done, 200));
+    process.stdout.write('${CHOICES}\\n');
+    for (const line of ${JSON.stringify([PLAN + ' '.repeat(3990) + 'text', ' '.repeat(3990) + PLAN])}) { process.stdout.write(line); await wait(); process.stdout.write('\\n'); await wait() }`;
+  const { stdout } = await publishWith(log, `'${process.execPath}' --input-type=module -e "$SCRIPT"`, { env: { SCRIPT: script } });
+  assert.ok(stdout.endsWith('The recorded URL of the page: ' + CHOICES));
+}));
+
 test('a kept change of a link does not replace a later one, and a damaged file is passed over', withRoot(async ({ root, log, acted }) => {
   const { links } = linker(log);
   const write = (record, isRetry) => refusalOf(root, record, isRetry);
@@ -998,9 +1025,14 @@ test('a kept change of a link does not replace a later one, and a damaged file i
   assert.equal(await write(linkRecord('Ledger', PLAN, 1000), true), null);
   assert.equal(await write(linkRecord('Plan', null, 1000), true), null);
   assert.equal(await write(linkRecord('Other', null, 1000), true), null);
-  writeFileSync(join(acted, 'links', '3'), '');
-  writeFileSync(join(acted, 'links', '4'), JSON.stringify(linkRecord('Bad', 'javascript:alert(1)')));
-  writeFileSync(join(acted, 'links', '5'), JSON.stringify(line()));
+  await write(linkRecord('Slow', LEDGER, 5000));
+  await write(linkRecord('Slow', PLAN, 4000));
+  assert.equal(await write(linkRecord('Slow', LEDGER, 5000), true), null);
+  assert.equal((await links()).at(-1).url, PLAN);
+  await write(linkRecord('Slow', null));
+  writeFileSync(join(acted, 'links', '6'), '');
+  writeFileSync(join(acted, 'links', '7'), JSON.stringify(linkRecord('Bad', 'javascript:alert(1)')));
+  writeFileSync(join(acted, 'links', '8'), JSON.stringify(line()));
   assert.deepEqual(await links(), [{ name: 'Ledger', url: LEDGER }, { name: 'Plan', url: PLAN }]);
   assert.equal(await write(linkRecord('Plan', null, 3000), true), null);
   assert.deepEqual((await links()).map(({ name }) => name), ['Ledger']);
@@ -1024,7 +1056,7 @@ test('a digest records the last URL line of its publish, and the page is a link 
   assert.equal((await links())[1].digest.fresh, 2);
   assert.equal((await publishWith(log, `echo '${PLAN}'; exit 3`)).code, 1);
   assert.deepEqual([(await links())[1].url, (await links())[1].digest.number], [CHOICES, 1]);
-  assert.match((await publishWith(log, 'true')).stdout, /no URL of the page is recorded\.$/);
+  assert.match((await publishWith(log, 'true')).stdout, /the link of the page stays as it was\.$/);
   const [, kept] = await links();
   assert.deepEqual([kept.url, kept.digest.number, kept.digest.fresh], [CHOICES, 2, 0]);
 
@@ -1053,6 +1085,30 @@ test('a digest whose caller stops reading still records its end', withRoot(async
   await add();
   const publish = `for i in 1 2 3 4 5 6; do echo '${CHOICES}'; sleep 0.1; done`;
   await publishWith(log, publish, { onStart: child => child.stdout.destroy() });
-  const { runs } = await readEpic(root, EPIC);
-  assert.deepEqual([runs[0].end?.outcome, runs[0].end?.url], ['published', CHOICES]);
+  assert.equal((await readEpic(root, EPIC)).runs[0].end?.outcome, 'published');
+  assert.equal((await linker(log).links())[0].url, CHOICES);
+}));
+
+test('a caller that reads slowly gets each byte of the output', withRoot(async ({ add, log }) => {
+  await add();
+  const publish = `'${process.execPath}' -e 'process.stdout.write("x".repeat(400000) + "\\n${CHOICES}\\n")'`;
+  const onStart = child => setTimeout(() => (child.stdout.pause(), setTimeout(() => child.stdout.resume(), 4000)), 0);
+  const { code, stdout } = await publishWith(log, publish, { onStart });
+  assert.equal(code, 0);
+  assert.equal(stdout.split('\n')[0].length, 400_000);
+  assert.ok(stdout.endsWith('The recorded URL of the page: ' + CHOICES));
+}));
+
+test('the page of a digest counts the digests of an earlier version, and a damaged one is passed over', withRoot(async ({ add, log, acted }) => {
+  const { links } = linker(log);
+  await add();
+  await publishWith(log, 'true');
+  await add({ did: 'Second' });
+  await publishWith(log, 'true');
+  assert.deepEqual(await links(), []);
+  await add({ did: 'Third' });
+  await publishWith(log, `echo '${CHOICES}'`);
+  writeFileSync(join(acted, 'digests', '10-page.json'), JSON.stringify({ url: 'http://example.test/', number: 9, at: 0, shown: 0 }));
+  const [{ url, digest }] = await links();
+  assert.deepEqual([url, digest.number, digest.fresh], [CHOICES, 3, 0]);
 }));

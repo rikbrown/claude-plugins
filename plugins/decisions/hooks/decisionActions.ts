@@ -108,7 +108,7 @@ export async function answerRecords($: EngineInterface, request: LogRequest | Li
   if ('error' in kept) return { deny: kept.error }
   const { epic, before, entries } = kept
   const written = await send($, call, entries, [], { before, after: epic })
-  if (written.looks.length > 0 || (action === 'link' && written.problem === null)) refreshEpic($, true)
+  if (before !== epic || written.looks.length > 0 || (action === 'link' && written.problem === null)) refreshEpic($, true)
   const answered = writtenText(epic, records, written, action)
   const moved = written.isWrongEpic ? null : movedText(before, epic)
 
@@ -147,11 +147,10 @@ export async function answerChange($: EngineInterface, request: ChangeRequest, c
   const refusals = [...written.refusals.values()].join(' ')
   const place = epic === null ? null : placeText(epic, written)
   const moved = written.isWrongEpic ? null : movedText(before, epic)
-  if (written.isRefused && action === 'raise') return { deny: join([`Not raised: ${refusals}`, place, moved]) }
-
   const firstRuling = entries.length - rulings.length
   const recorded = rulings.filter((_, index) => !written.refusals.has(firstRuling + index))
-  if (recorded.length > 0 && written.problem === null) refreshEpic($, true)
+  if (before !== epic || (recorded.length > 0 && written.problem === null)) refreshEpic($, true)
+  if (written.isRefused && action === 'raise') return { deny: join([`Not raised: ${refusals}`, place, moved]) }
   const done = [touched.length === 0 ? null : resultText(action, touched), recorded.length === 0 ? null : rulingText(recorded)]
   if (refusals !== '') {
     const advice = written.isWrongEpic && touched.length > 0 ? `Update ${touched.map(({ id }) => id).join(', ')} with the right epic.` : null

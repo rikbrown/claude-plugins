@@ -4,15 +4,13 @@ import { isNothing } from '../log/contract.ts'
 import type { Act, Acts, LookList } from '../types'
 import { openActs, parseActId, reasonWords } from './acts'
 import type { ActRequest } from './acts'
+import type { Cell, Ui } from './band'
 import { LIVE_COLOR, MARKS } from './constants'
 import type { PaneRow } from './decisionViews'
-import type { Cell } from './pageViews'
 import { readLook } from './lookStore'
 import { lookFacts, unreadCount } from './looks'
 import { jump } from './navigation'
 import { ageText } from './text'
-
-type Ui = ReturnType<EngineInterface['ui']['resolve']>
 
 function fillButton($: EngineInterface, { Button }: Ui, id: string, label: string, text: string) {
   return <Button key={`answer-${id}`} label={label} plain onPress={() => void $.prompt.fill({ text, mode: 'insert' })} />

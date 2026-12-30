@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { DIRECTION, EPIC_HELP, groupOpen, isEpic, isEpicPart, isLook, parseRecord, refsOf, stopWords } from './contract.ts'
 import type { LineRuling, LinkRecord, LogLine, LogRecord, Look, Page, StopEvent } from '../types/index.d.ts'
 import type { Entry, OpenStop, Outcome } from './contract.ts'
-import { lineOf, numberByLine, numberLook, publishedRuns, readNumbers, readRuns } from './digests.ts'
+import { lineOf, numberByLine, numberLook, readDigestPage, readNumbers, readRuns } from './digests.ts'
 import type { Run } from './digests.ts'
 import { ACTED, acted, ageOf, createOnce, exists, list, listDirectories, listNumbers, passLocked, placeOnce, readAll, readBytes, readJson, requireShare, writeOnce } from './files.ts'
 import { HOLD_MS } from './limits.ts'
@@ -285,16 +285,13 @@ export async function readLooks(root: string, epic: string, lineIds: string[]): 
 // that name takes its place.
 export async function epicPages(root: string, epic: string): Promise<Page[]> {
   await requireShare(root)
-  const [links, runs] = await Promise.all([readLinks(root, epic), readRuns(root, epic)])
-  const published = publishedRuns(runs)
-  const url = published.findLast(({ end }) => end!.url !== undefined)?.end!.url
-  if (url === undefined || links.some(({ name }) => name.toLowerCase() === DIGEST_PAGE.toLowerCase())) return links
-  const shown = new Set(published.flatMap(({ end }) => end!.lines))
-  // The name of a file holds the ID of its line: to read each line of a long log takes many seconds on a network share.
-  const lines = (await list(acted(root, epic))).map(name => RECORD.exec(name)).filter(match => match?.[1] === 'line')
-  const fresh = lines.filter(match => !shown.has(match![2]!)).length
+  const [links, page] = await Promise.all([readLinks(root, epic), readDigestPage(root, epic)])
+  if (page === null || links.some(({ name }) => name.toLowerCase() === DIGEST_PAGE.toLowerCase())) return links
+  const { url, number, at, shown } = page
+  // The count of the files, not their content: to read each line of a long log takes many seconds on a network share.
+  const lines = (await list(acted(root, epic))).filter(name => RECORD.exec(name)?.[1] === 'line')
 
-  return [...links, { name: DIGEST_PAGE, url, digest: { number: published.length, at: published.at(-1)!.at, fresh } }]
+  return [...links, { name: DIGEST_PAGE, url, digest: { number, at, fresh: Math.max(0, lines.length - shown) } }]
 }
 
 export async function readEpic(root: string, epic: string): Promise<Epic> {

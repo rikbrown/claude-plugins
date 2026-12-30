@@ -4,6 +4,8 @@ import type { On, RenderElement } from 'claude-code'
 import { holdsLine, isLive, isLook, isStop, parseLineId, plural, splitBody, splitTitle } from '../log/contract.ts'
 import type { Decision, DecisionOption, LogLine, Message } from '../types'
 import { EMPTY_ACTS, openActs } from './acts'
+import { CELL_GAP, cellRow, separated, widthOf } from './band'
+import type { Cell } from './band'
 import { cardText } from './cardText'
 import { LIVE_COLOR, MARKS, PANE, REPLY_COLOR, TITLE_COLOR } from './constants'
 import { TOOL } from './decisionHooks'
@@ -14,8 +16,7 @@ import { EMPTY_LOOKS, isDrained, unreadCount } from './looks'
 import { changeMessages, readMessages } from './messageStore'
 import { jump, jumpToMessage, openPane, readExpanded, show, showReplies, toast, toggleExpanded } from './navigation'
 import { EMPTY_PAGES } from './pages'
-import { cellRow, linkCells, linkRows, pageGroup, separated, widthOf } from './pageViews'
-import type { Cell } from './pageViews'
+import { linkCells, linkRows, pageGroup } from './pageViews'
 import { answerable, answersOf, dismiss, firstLine, laterNote, statusOf } from './replies'
 import { truncate } from './text'
 
@@ -183,7 +184,8 @@ export function registerDecisionViews(on: On) {
       ...(open.length > 0 ? [{ text: count, element: <Text dimColor>{count}</Text> }, ...stops] : []),
       ...separated(ui, others, open.length > 0),
     ]
-    const links = linkCells(ui, linked, e.props.bodyColumns - widthOf(counts), openIt)
+    const taken = counts.length > 0 ? widthOf(counts) + CELL_GAP : 0
+    const links = linkCells(ui, linked, e.props.bodyColumns - taken, openIt)
     if (counts.length + links.length === 0) return next(e)
     if (links.length === 0) return cellRow(ui, counts)
 

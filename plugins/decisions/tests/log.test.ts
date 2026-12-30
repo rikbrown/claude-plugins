@@ -254,7 +254,7 @@ test('an item that the command refuses is named, and the others stay logged', as
   const { commands } = host(on, { answer: refuseSome((_entry, index) => index === 1, 'screenshot: /x.png is not a file.') })
   await start($)
   const { deny } = await $.tool.call({ tool: TOOL, action: 'log', epic: EPIC, items: [line, line] })
-  expect(deny).toBe('Not logged. Item 2: screenshot: /x.png is not a file. The other 1 line is logged: send only the refused again.')
+  expect(deny).toBe('Not logged. Item 2: screenshot: /x.png is not a file. The other 1 line is logged: do not send it again.')
   await $.tool.call({ tool: TOOL, action: 'log', items: [line] })
   expect(commands[1]!.entries).toHaveLength(1)
 })

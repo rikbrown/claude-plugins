@@ -70,13 +70,13 @@ test('the links leave a narrow band before a count, and the count of the others 
   await clock.advance(0)
   await $.tool.call({ tool: TOOL, action: 'raise', items: [stop] })
   opened.length = 0
-  // "◆ 1 stop D1" and "Ledger ↗ · Plan ↗ · +2".
-  const wide = await bandOf($, 35)
+  // "◆ 1 stop D1" and "Ledger ↗ · Plan ↗ · +2", with a column between them.
+  const wide = await bandOf($, 34)
   expect(await wide.find({ text: /Plan ↗/ })).toBeTruthy()
   await wide.press({ key: 'band-pages' })
   expect(opened).toEqual(['decisions'])
   await wide.unmount()
-  const narrow = await bandOf($, 34)
+  const narrow = await bandOf($, 33)
   expect(await narrow.find({ text: /Ledger ↗/ })).toBeTruthy()
   expect(await narrow.find({ text: /\+3/ })).toBeTruthy()
   expect(await narrow.find({ text: /Plan/ })).toBeUndefined()
@@ -113,6 +113,25 @@ test('a link call writes one record for each item, reads the links again and ope
   expect(commands.length).toBe(1)
 })
 
+test('a call that names another epic reads the links of that epic', async ($, on) => {
+  const { clock, linkRuns } = host(on, { stored, links: epic => (epic === EPIC ? [ledger] : [plan]) })
+  await start($)
+  await clock.advance(0)
+  const line = { kind: 'scope', did: 'One', why: 'two', other: 'three', undo: 'four', ref: '#5', visible: false }
+  const calls = [
+    { action: 'log', epic: 'shop/other', items: [line], label: /Plan ↗/ },
+    { action: 'raise', epic: EPIC, items: [stop], label: /Ledger ↗/ },
+  ]
+  for (const { label, ...call } of calls) {
+    expect((await $.tool.call({ tool: TOOL, ...call })).deny).toBeUndefined()
+    await clock.advance(0)
+    expect(linkRuns.at(-1)).toBe(call.epic)
+    const band = await bandOf($, 80)
+    expect(await band.find({ text: label })).toBeTruthy()
+    await band.unmount()
+  }
+})
+
 test('a link waits for a missing share, and a refused one is named', async ($, on) => {
   let isMissing = true
   const { clock, commands, linkRuns } = host(on, {
@@ -140,7 +159,7 @@ test('a link waits for a missing share, and a refused one is named', async ($, o
   expect(linkRuns.length).toBe(1)
   isMissing = false
   const { deny } = await $.tool.call({ tool: TOOL, action: 'link', items: [tests, { name: 'Plan' }] })
-  expect(deny).toBe('Not linked. Item 2: Plan is not a registered link. The other 1 link is changed: send only the refused again.')
+  expect(deny).toBe('Not linked. Item 2: Plan is not a registered link. The other 1 link is changed: do not send it again.')
   expect(commands.at(-1)!.entries.map(({ isRetry }) => isRetry)).toEqual([true, false, false])
   await clock.advance(0)
   expect(linkRuns.length).toBe(2)
