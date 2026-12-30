@@ -4,14 +4,13 @@ import { isNothing } from '../log/contract.ts'
 import type { Act, Acts, LookList } from '../types'
 import { openActs, parseActId, reasonWords } from './acts'
 import type { ActRequest } from './acts'
+import type { Cell, Ui } from './band'
 import { LIVE_COLOR, MARKS } from './constants'
 import type { PaneRow } from './decisionViews'
 import { readLook } from './lookStore'
 import { lookFacts, unreadCount } from './looks'
 import { jump } from './navigation'
 import { ageText } from './text'
-
-type Ui = ReturnType<EngineInterface['ui']['resolve']>
 
 function fillButton($: EngineInterface, { Button }: Ui, id: string, label: string, text: string) {
   return <Button key={`answer-${id}`} label={label} plain onPress={() => void $.prompt.fill({ text, mode: 'insert' })} />
@@ -124,7 +123,7 @@ export function actRows({ Box, Text }: Ui, { action, items }: ActRequest, { item
 }
 
 // What the band shows after the stops.
-export function bandButtons({ Button, Text }: Ui, looks: LookList, acts: Acts, open: () => void): RenderElement[] {
+export function bandButtons({ Button, Text }: Ui, looks: LookList, acts: Acts, open: () => void): Cell[] {
   const counts = [
     { key: 'band-look', count: unreadCount(looks), text: `${MARKS.look} ${unreadCount(looks)} look` },
     { key: 'band-yours', count: openActs(acts).length, text: `${MARKS.yours} ${openActs(acts).length} yours` },
@@ -132,9 +131,12 @@ export function bandButtons({ Button, Text }: Ui, looks: LookList, acts: Acts, o
 
   return counts
     .filter(({ count }) => count > 0)
-    .map(({ key, text }) => (
-      <Button key={key} plain onPress={open}>
-        <Text>{text}</Text>
-      </Button>
-    ))
+    .map(({ key, text }) => ({
+      text,
+      element: (
+        <Button key={key} plain onPress={open}>
+          <Text>{text}</Text>
+        </Button>
+      ),
+    }))
 }

@@ -56,7 +56,10 @@ export type StopEvent = Common & {
 // What the person said about a line of a digest.
 export type LineRuling = Common & { type: 'ruling'; line: string; ruling: string }
 
-export type LogRecord = LogLine | StopEvent | LineRuling
+// A change of a page link of an epic. `url`: null when the link is removed.
+export type LinkRecord = Common & { type: 'link'; name: string; url: string | null }
+
+export type LogRecord = LogLine | StopEvent | LineRuling | LinkRecord
 
 export type DecisionStatus = 'open' | 'ruled' | 'withdrawn'
 
@@ -128,6 +131,11 @@ export type Look = Pick<LogLine, 'at' | 'session' | 'did' | 'why' | 'other' | 'u
 // unread ones the log has. `checkedAt`: when the last read of the log started.
 export type LookList = { epic: string | null; checkedAt: number; hidden: number; lines: (Look & { isRead: boolean })[] }
 
+// A page of the epic that the person opens often. `digest`: for the digest page, the number and the time of the latest
+// published digest, and how many lines are new since.
+export type Page = { name: string; url: string; digest?: { number: number; at: number; fresh: number } }
+export type PageList = { epic: string | null; items: Page[] }
+
 // One answer that Claude gave with the `reply` tool.
 export type Reply = {
   // Markdown.
@@ -167,6 +175,7 @@ declare module 'claude-code' {
       ledger: Ledger
       acts: Acts
       looks: LookList
+      pages: PageList
       messages: Shaped<Messages>
       // The prompts of the person that did not reach the model yet, by message ID. One that they take back never does.
       waiting: Record<string, string>

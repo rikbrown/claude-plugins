@@ -10,21 +10,22 @@ import {
   apply,
   enqueue,
   listText,
-  loggedText,
   movedText,
-  parseLines,
+  parseItems,
   placeText,
   resultText,
   rulingText,
   splitRulings,
   stopEntries,
   takeBack,
+  writtenText,
 } from './ledger'
-import type { ChangeRequest, ListQuery, LogEntry, LogRequest } from './ledger'
+import type { ChangeRequest, ListQuery, LinkRequest, LogEntry, LogRequest } from './ledger'
 import { change, changeActs, load, storeKey } from './ledgerStore'
-import { refreshLooks } from './lookStore'
+import { readPages, refreshEpic } from './lookStore'
 import { readMessages } from './messageStore'
 import { openPane } from './navigation'
+import { pagesText } from './pages'
 import { messagesText } from './replies'
 import { liveText, raisedTexts } from './sameWork'
 
@@ -63,9 +64,10 @@ export async function answerList($: EngineInterface, { epic: named, ...query }: 
   if (query.ids === null) {
     const isFirstPage = query.before === null
     const yours = isFirstPage ? actsText(acts, null) : null
+    const pages = isFirstPage ? pagesText(await readPages($, ledger.epic)) : null
     const messages = isFirstPage && !isSubagent ? messagesText(await readMessages($)) : null
 
-    return { result: [listText(ledger, query), yours, messages].filter(Boolean).join('\n\n') }
+    return { result: [listText(ledger, query), pages, yours, messages].filter(Boolean).join('\n\n') }
   }
   const [decisions, lines, yours] = ['D', 'L', 'Y'].map(prefix => query.ids!.filter(id => id.startsWith(prefix))) as [string[], string[], string[]]
   const epic = named ?? ledger.epic
@@ -90,24 +92,27 @@ export async function answerActs($: EngineInterface, request: ActRequest, call: 
   return { result: changed.text }
 }
 
-export async function answerLog($: EngineInterface, request: LogRequest, call: Call): Promise<Answer> {
-  const parsed = parseLines(request, await common($))
+// Of a log or a link call: one record for each item.
+export async function answerRecords($: EngineInterface, request: LogRequest | LinkRequest, call: Call): Promise<Answer> {
+  const { action } = request
+  const parsed = parseItems(request, await common($))
   if ('error' in parsed) return { deny: parsed.error }
+  const { records } = parsed
   const kept = await change<{ epic: string; before: string | null; entries: LogEntry[] }>($, stored => {
     const epic = request.epic ?? stored.epic
-    if (epic === null) return { error: `Not logged: the epic is not known. ${EPIC_HELP}` }
-    const entries = parsed.lines.map(record => ({ epic, record }))
+    if (epic === null) return { error: `Not ${action === 'log' ? 'logged' : 'linked'}: the epic is not known. ${EPIC_HELP}` }
+    const entries = records.map(record => ({ epic, record }))
 
     return { ledger: enqueue({ ...stored, epic }, call.id, entries), epic, before: stored.epic, entries }
   })
   if ('error' in kept) return { deny: kept.error }
   const { epic, before, entries } = kept
   const written = await send($, call, entries, [], { before, after: epic })
-  if (written.looks.length > 0) refreshLooks($, true)
-  const logged = loggedText(epic, entries.length, written)
+  if (before !== epic || written.looks.length > 0 || (action === 'link' && written.problem === null)) refreshEpic($, true)
+  const answered = writtenText(epic, records, written, action)
   const moved = written.isWrongEpic ? null : movedText(before, epic)
 
-  return 'result' in logged ? { result: join([logged.result, moved]) } : { deny: join([logged.deny, moved]) }
+  return 'result' in answered ? { result: join([answered.result, moved]) } : { deny: join([answered.deny, moved]) }
 }
 
 const liveIds = (decisions: Decision[]) => new Set(decisions.filter(({ title }) => isLive(title)).map(({ id }) => id))
@@ -142,11 +147,10 @@ export async function answerChange($: EngineInterface, request: ChangeRequest, c
   const refusals = [...written.refusals.values()].join(' ')
   const place = epic === null ? null : placeText(epic, written)
   const moved = written.isWrongEpic ? null : movedText(before, epic)
-  if (written.isRefused && action === 'raise') return { deny: join([`Not raised: ${refusals}`, place, moved]) }
-
   const firstRuling = entries.length - rulings.length
   const recorded = rulings.filter((_, index) => !written.refusals.has(firstRuling + index))
-  if (recorded.length > 0 && written.problem === null) refreshLooks($, true)
+  if (before !== epic || (recorded.length > 0 && written.problem === null)) refreshEpic($, true)
+  if (written.isRefused && action === 'raise') return { deny: join([`Not raised: ${refusals}`, place, moved]) }
   const done = [touched.length === 0 ? null : resultText(action, touched), recorded.length === 0 ? null : rulingText(recorded)]
   if (refusals !== '') {
     const advice = written.isWrongEpic && touched.length > 0 ? `Update ${touched.map(({ id }) => id).join(', ')} with the right epic.` : null

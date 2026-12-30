@@ -10,6 +10,7 @@ import {
   parseId,
   parseLine,
   parseLineId,
+  parseLink,
   plural,
   recordHolds,
   refsOf,
@@ -23,6 +24,7 @@ import type {
   DecisionOption,
   Ledger,
   LineRuling,
+  LinkRecord,
   LogLine,
   LogRecord,
   PendingEntry,
@@ -34,7 +36,7 @@ import type { ActRequest } from './acts'
 import { cardText } from './cardText'
 import { CLOSED_TTL_MS } from './constants'
 
-export const ACTIONS = ['raise', 'log', 'update', 'rule', 'withdraw', 'yours', 'yours-done', 'list'] as const
+export const ACTIONS = ['raise', 'log', 'update', 'rule', 'withdraw', 'yours', 'yours-done', 'link', 'list'] as const
 export type Action = (typeof ACTIONS)[number]
 type ChangeAction = 'raise' | 'update' | 'rule' | 'withdraw'
 
@@ -60,7 +62,8 @@ export type ListQuery = { ids: string[] | null; before: string | null; limit: nu
 // `epic`: null when the call names none.
 export type ChangeRequest = { action: ChangeAction; epic: string | null; items: Item[] }
 export type LogRequest = { action: 'log'; epic: string | null; items: Record<string, unknown>[] }
-export type Request = ChangeRequest | LogRequest | ActRequest | { action: 'list'; query: ListQuery }
+export type LinkRequest = { action: 'link'; epic: string | null; items: Record<string, unknown>[] }
+export type Request = ChangeRequest | LogRequest | LinkRequest | ActRequest | { action: 'list'; query: ListQuery }
 
 export const EMPTY_LEDGER: Ledger = { next: 1, decisions: [], epic: null, pending: [] }
 
@@ -118,7 +121,7 @@ export function parseRequest(input: Record<string, unknown>): Request | { error:
     return { error: 'epic goes beside items, not in an item. Nothing in this call was done.' }
   }
 
-  return { action, epic, items } as ChangeRequest | LogRequest | ActRequest
+  return { action, epic, items } as ChangeRequest | LogRequest | LinkRequest | ActRequest
 }
 
 function parseList({ ids, before, limit }: Record<string, unknown>, epic: string | null): Request | { error: string } {
@@ -451,16 +454,22 @@ export function splitRulings(items: Item[], common: Common): { rulings: LineRuli
   return { rulings, rest }
 }
 
-export function parseLines({ items }: LogRequest, common: Common): { lines: LogLine[] } | { error: string } {
-  if (items.length === 0) return { error: 'log needs at least one item.' }
-  const lines: LogLine[] = []
+// How the results name the records of a call.
+const WORDS = {
+  log: { refused: 'Not logged.', record: 'line', done: 'logged' },
+  link: { refused: 'Not linked.', record: 'link', done: 'changed' },
+} as const
+
+export function parseItems({ action, items }: LogRequest | LinkRequest, common: Common): { records: (LogLine | LinkRecord)[] } | { error: string } {
+  if (items.length === 0) return { error: `${action} needs at least one item.` }
+  const records: (LogLine | LinkRecord)[] = []
   for (const [index, item] of items.entries()) {
-    const line = parseLine(item, common)
-    if ('error' in line) return { error: `Not logged. Item ${index + 1}: ${line.error}` }
-    lines.push(line)
+    const record = action === 'log' ? parseLine(item, common) : parseLink(item, common)
+    if ('error' in record) return { error: `${WORDS[action].refused} Item ${index + 1}: ${record.error}` }
+    records.push(record)
   }
 
-  return { lines }
+  return { records }
 }
 
 export const entryKey = (call: string, index: number) => `${call}:${index}`
@@ -513,6 +522,8 @@ export function recordName(record: LogRecord): string {
       return `${record.decision} (${record.event})`
     case 'ruling':
       return `the ruling on ${record.line}`
+    case 'link':
+      return `the link ${record.name}`
   }
 }
 
@@ -542,27 +553,39 @@ export const movedText = (before: string | null, after: string | null) =>
 const lookText = (ids: string[]) =>
   `${ids.join(', ')}: the person sees ${ids.length === 1 ? 'it' : 'them'} now as a finished choice, not as a question. Do not wait for an answer, and do not name ${ids.length === 1 ? 'it' : 'them'} as open in prose.`
 
-export function loggedText(epic: string, count: number, written: Written): { result: string } | { deny: string } {
+// The result of a call that sent one record for each item.
+export function writtenText(epic: string, records: (LogLine | LinkRecord)[], written: Written, action: 'log' | 'link'): { result: string } | { deny: string } {
   const { problem, refusals, looks } = written
+  const words = WORDS[action]
   const look = looks.length === 0 ? null : lookText(looks)
   const place = placeText(epic, written)
-  const others = count - refusals.size
+  const others = records.length - refusals.size
   if (refusals.size > 0) {
     const refused = [...refusals].map(([index, reason]) => `Item ${index + 1}: ${reason}`)
-    const state = `${others === 1 ? 'is' : 'are'} ${problem === null ? 'logged' : 'kept'}`
-    const rest = others === 0 ? [] : [`The other ${plural(others, 'line')} ${state}: send only the refused again.`]
+    const state = `${others === 1 ? 'is' : 'are'} ${problem === null ? words.done : 'kept'}`
+    const rest = others === 0 ? [] : [`The other ${plural(others, words.record)} ${state}: do not send ${others === 1 ? 'it' : 'them'} again.`]
 
-    return { deny: ['Not logged.', ...refused, ...rest, look, place].filter(Boolean).join(' ') }
+    return { deny: [words.refused, ...refused, ...rest, look, place].filter(Boolean).join(' ') }
   }
   if (problem !== null) return { result: place }
-  const sentences = [
-    `Logged ${plural(count, 'line')} in ${epic}.`,
-    place,
-    look,
-    `No card and no ring: the next digest shows ${count === 1 ? 'it' : 'them'}. Continue the work.`,
-  ]
+  const [done, next] = action === 'log' ? loggedText(epic, records.length) : linkedText(epic, records as LinkRecord[])
 
-  return { result: sentences.filter(Boolean).join(' ') }
+  return { result: [done, place, look, next].filter(Boolean).join(' ') }
+}
+
+const loggedText = (epic: string, count: number) => [
+  `Logged ${plural(count, 'line')} in ${epic}.`,
+  `No card and no ring: the next digest shows ${count === 1 ? 'it' : 'them'}. Continue the work.`,
+]
+
+function linkedText(epic: string, links: LinkRecord[]) {
+  const names = (isRemoved: boolean) => links.filter(({ url }) => (url === null) === isRemoved).map(({ name }) => name).join(', ')
+  const [linked, removed] = [names(false), names(true)]
+
+  return [
+    [linked && `Linked ${linked} in ${epic}.`, removed && `Removed ${removed} from ${epic}.`].filter(Boolean).join(' '),
+    'The band and the pane of each session of the epic show the links. No ring. Continue the work.',
+  ]
 }
 
 // `D3a`, the name of an option in prose and in the person's reply.

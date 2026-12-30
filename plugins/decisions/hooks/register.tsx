@@ -4,7 +4,7 @@ import { COMMAND, registerDecisionHooks } from './decisionHooks'
 import { registerDecisionViews } from './decisionViews'
 import { sweep } from './epicLog'
 import { load } from './ledgerStore'
-import { refreshLooks } from './lookStore'
+import { refreshEpic } from './lookStore'
 import { NEXT_REPLY_COMMAND, registerReplyHooks } from './replyHooks'
 import { DESCRIPTION, INPUT_SCHEMA, REPLY_DESCRIPTION, REPLY_SCHEMA } from './tools'
 
@@ -30,7 +30,7 @@ export const register: Register = on => {
     // After the start: a share that does not answer must not hold the first prompt.
     $.clock.after(0, () => sweep($).catch(() => undefined))
     await load($)
-    refreshLooks($, true)
+    refreshEpic($, true)
 
     return next(e)
   })

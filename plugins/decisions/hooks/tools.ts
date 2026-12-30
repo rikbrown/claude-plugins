@@ -140,6 +140,17 @@ export const INPUT_SCHEMA = {
           look: { type: 'boolean', description: 'log: would the person want to see this choice now, before the next digest? The band and the pane of each session of the epic show it until they read it. It is a finished choice that stands with no answer. "Kept A pending your approval" is not one: it is a raise, or a choice that you still have to make. The tool refuses a did that ends with a question mark, but it cannot see each question: check the text yourself.' },
           screenshot: { type: 'string', description: 'log, visible: the absolute path of a PNG or JPEG.' },
           noScreenshot: { type: 'string', description: 'log, visible: why there is no screenshot.' },
+          name: {
+            type: 'string',
+            description:
+              'link: the coordinator of an epic gives each page of the epic that the person opens often, such as its progress page, once after the first publish. ' +
+              'Not for a pull request, a ticket or a page of one task. This is the name that the band shows, such as "Ledger", with at most 20 characters. ' +
+              'The page of the digest has the name "Choices" with no call.',
+          },
+          url: {
+            type: 'string',
+            description: 'link: the https URL of the page. A name that is registered gets the new URL. Leave url out only to remove the link.',
+          },
           alarm: {
             type: 'string',
             enum: [...ALARMS],

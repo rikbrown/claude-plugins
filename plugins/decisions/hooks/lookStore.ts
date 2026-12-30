@@ -1,15 +1,17 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { Look } from '../types'
+import type { Look, Page, PageList } from '../types'
 import { runJson, runLog } from './epicLog'
 import { readLedger } from './ledgerStore'
 import { EMPTY_LOOKS, isDrained, lookText, markLookRead, mergeLooks } from './looks'
+import { EMPTY_PAGES } from './pages'
 
 const REFRESH_MS = 60 * 1000
 
 // The engine reads an atom only from a const of the file that uses it.
 const looks = atom({ plugin: 'decisions', key: 'looks' } as const, EMPTY_LOOKS)
+const pages = atom({ plugin: 'decisions', key: 'pages' } as const, EMPTY_PAGES)
 
 // The number of the last refresh that read the log. Two can start in one millisecond.
 let latest = 0
@@ -25,7 +27,12 @@ async function refresh($: EngineInterface, isForced: boolean) {
   latest += 1
   const run = latest
   await update($, looks, list => ({ ...(list.epic === epic ? list : EMPTY_LOOKS), epic, checkedAt }))
+  await update($, pages, list => (list.epic === epic ? list : { ...EMPTY_PAGES, epic }))
   if (epic === null) return
+  await Promise.all([refreshLooks($, epic, run), refreshPages($, epic, run)])
+}
+
+async function refreshLooks($: EngineInterface, epic: string, run: number) {
   const found = await runJson<{ count: number; lines: Look[] }>($, ['looks', '--epic', epic])
   // The next refresh tries again.
   if ('problem' in found) return
@@ -41,8 +48,21 @@ async function refresh($: EngineInterface, isForced: boolean) {
   if (lost.length > 0) await markInLog($, epic, lost)
 }
 
-// The log can be on a slow share: nothing waits for it.
-export function refreshLooks($: EngineInterface, isForced: boolean) {
+async function refreshPages($: EngineInterface, epic: string, run: number) {
+  const found = await runJson<Page[]>($, ['links', '--epic', epic])
+  if ('problem' in found) return
+  await update($, pages, list => (list.epic !== epic || latest !== run ? list : { epic, items: found.value }))
+}
+
+// The page links of the epic, as the last refresh read them. None for another epic.
+export async function readPages($: EngineInterface, epic: string | null): Promise<PageList> {
+  const list = await read($, pages)
+
+  return list.epic === epic ? list : EMPTY_PAGES
+}
+
+// Reads what the band and the pane show of the epic. The log can be on a slow share: nothing waits for it.
+export function refreshEpic($: EngineInterface, isForced: boolean) {
   $.clock.after(0, () => refresh($, isForced).catch(() => undefined))
 }
 

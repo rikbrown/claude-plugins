@@ -199,7 +199,7 @@ test('the epic of the first call holds for later calls, also with no decision', 
   const { result } = await $.tool.call({ tool: TOOL, action: 'log', items: [line, line] })
   expect(result).toBe('Logged 2 lines in shop/previews. No card and no ring: the next digest shows them. Continue the work.')
   expect(commands.map(({ argv }) => argv.slice(1))).toEqual([['write'], ['write']])
-  expect(commands[0]!.argv[0]).toEqual(expect.stringMatching(/\/decisions\/bin\/decisions-log$/))
+  expect(commands[0]!.argv[0]).toBe(new URL('../bin/decisions-log', (import.meta as unknown as { url: string }).url).pathname)
   expect((await $.tool.call({ tool: TOOL, action: 'list' })).result).toBe('Epic: shop/previews\n\nThe ledger of this worktree is empty.')
 })
 
@@ -254,7 +254,7 @@ test('an item that the command refuses is named, and the others stay logged', as
   const { commands } = host(on, { answer: refuseSome((_entry, index) => index === 1, 'screenshot: /x.png is not a file.') })
   await start($)
   const { deny } = await $.tool.call({ tool: TOOL, action: 'log', epic: EPIC, items: [line, line] })
-  expect(deny).toBe('Not logged. Item 2: screenshot: /x.png is not a file. The other 1 line is logged: send only the refused again.')
+  expect(deny).toBe('Not logged. Item 2: screenshot: /x.png is not a file. The other 1 line is logged: do not send it again.')
   await $.tool.call({ tool: TOOL, action: 'log', items: [line] })
   expect(commands[1]!.entries).toHaveLength(1)
 })

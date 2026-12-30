@@ -2,7 +2,8 @@
 
 Claude acts on its own recommendation and logs the choice. It asks you only for a **stop**: a change that reaches users,
 data, people outside, the budget, privacy or one of your rulings. The plugin keeps a ledger of the stops, a log of the
-choices with a digest page, a list of the acts that only you can do, and the answers that Claude gives you.
+choices with a digest page, a list of the acts that only you can do, links to the pages of the epic, and the answers that
+Claude gives you.
 
 ## Stops
 
@@ -110,11 +111,15 @@ decisions-log show --epic shop/previews L14
 decisions-log stops '#12' ENG-34
 decisions-log looks --epic shop/previews
 decisions-log read --epic shop/previews L14
+decisions-log link --epic shop/previews Ledger https://example.test/ledger
+decisions-log link --epic shop/previews Ledger
+decisions-log links --epic shop/previews
 decisions-log digest --epic shop/previews --publish 'publish-page "$1"'
 ```
 
 A line of `add` can also have `look: true`. `stops` prints the open stops of every epic that name one of the references,
-and `looks` the unread look lines, both as JSON. `read` marks look lines as read. The yours list has no shell form.
+and `looks` the unread look lines, both as JSON. `read` marks look lines as read. `link` with no URL removes
+the link, and `links` prints the links of the epic as JSON. The yours list has no shell form.
 
 `digest` runs the publish command with the directory of the page as `$1`, so a scheduled job needs no Claude session. The
 lines count as shown only when that command exits 0. The command and its child processes end after 5 minutes, or at a
@@ -130,6 +135,25 @@ error, such as a publish that failed or another digest that still runs.
 | `DECISIONS_LOG_NODE` | The Node to use. Default: Homebrew's, then the one on the PATH |
 
 The command needs Node 22.18 or later.
+
+## Page links
+
+An epic has pages that you open often, such as its progress page and the page of its digests. The band above the prompt
+shows them at its right end, in each session of the epic: `Ledger ↗ · Choices ↗`. A name opens its page as your terminal
+opens a link, such as with a ⌘-click or a Ctrl-click.
+
+- The coordinator of the epic registers a page once with the action `link`: a `name` of at most 20 characters and an
+  https `url`. The same name replaces the URL, and an item with no `url` removes the link. `list` gives Claude the links.
+- The digest page needs no call. `digest` records the last line of the publish command's output that is an https URL, and
+  the page gets the name `Choices`. A publish that prints none keeps the earlier URL. A registered link with the name
+  `Choices` takes its place.
+- The band shows the registered links in the order of their registration, then `Choices`. It has at most three places.
+  With more links, the last place is a count, such as `+2`, that opens the pane. When the terminal is narrow, the links
+  leave the band before a stop, a look, a yours or an unread count.
+- The links stay in the band when nothing else is open.
+- The pane lists the links first, under **Pages**, with the full URL. `Choices` also has the number and the time of the
+  latest digest, and the count of the lines since. Links do not open the pane and do not keep it open.
+- A link makes no ring and has no ID and no unread count. The plugin reads the links with the look lines.
 
 ## Replies
 
@@ -173,7 +197,7 @@ One ledger for each worktree (the session's project root), kept across sessions,
 withdrawn decision stays for 7 days. The IDs start again at `D1` when the ledger is empty. The yours list is kept beside it.
 
 It is a Claude Code **mod**: a plugin of function hooks. Mods are an early-access feature, so a Claude Code update can
-change the API under it. Tested on Claude Code 2.1.358.
+change the API under it. Tested on Claude Code 2.1.352.
 
 ## Install
 
@@ -215,6 +239,14 @@ Pick **user** scope.
 - A session with version 0.5.0 or earlier does not know look lines and the yours list. It logs a line without `look`, and
   its red line is in the digest but not in the band. Its digest shows a look line as a normal one, and a ruling that it
   records does not mark the line read. It cannot change or delete the yours list.
+- A session with version 0.6.0 or earlier shows no links and drops a link that waits for a missing root. Its digest
+  records no URL, and `Choices` keeps the number of the last digest of a newer version. A new link of another session is
+  in the band at the next prompt or the next turn of this one.
+- A terminal without hyperlinks shows the URL after the name of a link, and cuts it at the edge of the band. The plugin
+  does not check that a URL answers, and does not say how old a registered link is.
+- The standard output of the publish command is a pipe, not the terminal: a tool that draws colours or a progress bar
+  only on a terminal leaves them out. Only this output is searched for the URL: add `2>&1` when the command prints the
+  URL as an error text.
 - An older session that replaces the title or the body of a card can remove `LIVE:` or `Holds:`.
 - While the root is missing, a second direction check of an epic is raised. The log refuses it when the root is back, and
   the next result says so.

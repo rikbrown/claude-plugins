@@ -4,12 +4,13 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { DIRECTION, EPIC_HELP, groupOpen, isEpic, isEpicPart, isLook, parseRecord, refsOf, stopWords } from './contract.ts'
-import type { LineRuling, LogLine, LogRecord, Look, StopEvent } from '../types/index.d.ts'
+import type { LineRuling, LinkRecord, LogLine, LogRecord, Look, Page, StopEvent } from '../types/index.d.ts'
 import type { Entry, OpenStop, Outcome } from './contract.ts'
-import { lineOf, numberByLine, numberLook, readNumbers, readRuns } from './digests.ts'
+import { lineOf, numberByLine, numberLook, readDigestPage, readNumbers, readRuns } from './digests.ts'
 import type { Run } from './digests.ts'
 import { ACTED, acted, ageOf, createOnce, exists, list, listDirectories, listNumbers, passLocked, placeOnce, readAll, readBytes, readJson, requireShare, writeOnce } from './files.ts'
 import { HOLD_MS } from './limits.ts'
+import { readLinks, writeLink } from './links.ts'
 import { listLooks, markLook } from './looks.ts'
 
 const PICTURE_MAX_BYTES = 10 * 1024 * 1024
@@ -49,7 +50,7 @@ const CARD_LENGTH = 8
 const cardOf = (uid: string) => hash(uid).slice(0, CARD_LENGTH)
 
 // A second try of the same record gives the same file: a line leaves its time out, because a shell makes a new one.
-function recordId(record: LogRecord): string {
+function recordId(record: Exclude<LogRecord, LinkRecord>): string {
   switch (record.type) {
     case 'line': {
       const { at: _, ...content } = record
@@ -135,8 +136,13 @@ async function writeEntry(root: string, { epic, record: input, isRetry }: Entry)
   const refuse = (refusal: string): Answer => ({ ...WRITTEN, refusal, isNewEpic })
   const record = parseRecord(input)
   if ('error' in record) return refuse(record.error)
+  if (record.type === 'link') {
+    const refusal = await writeLink(root, epic, record, isRetry)
+
+    return refusal === null ? { ...WRITTEN, isNewEpic } : refuse(refusal)
+  }
   const id = recordId(record)
-  let body: LogRecord & { shot?: string } = record
+  let body: typeof record & { shot?: string } = record
 
   if (record.type === 'line' && record.screenshot !== undefined) {
     const { screenshot, ...line } = record
@@ -207,7 +213,7 @@ function parseStored(name: string, stored: unknown): StoredLine | StoredStop | S
   if (storedType !== type || id !== fileId) return null
   if (shot !== undefined && !(typeof shot === 'string' && SHOT.test(shot))) return null
   const record = parseRecord(shot === undefined ? stored : { ...stored, screenshot: shot })
-  if ('error' in record) return null
+  if ('error' in record || record.type === 'link') return null
   if (record.type !== 'line') return { ...record, id: fileId! }
   const { screenshot: _, ...line } = record
 
@@ -243,6 +249,7 @@ async function readRecords(directory: string, pick = (names: string[]) => names)
 }
 
 const LOOKS_MAX = 30
+const DIGEST_PAGE = 'Choices'
 
 // The newest unread look lines, and the count of all of them.
 export async function unreadLooks(root: string, epic: string): Promise<{ count: number; lines: Look[] }> {
@@ -272,6 +279,19 @@ export async function readLooks(root: string, epic: string, lineIds: string[]): 
   if (unknown.length === 0) for (const { id } of found) await markLook(root, epic, id!, 'read')
 
   return unknown
+}
+
+// The registered links, then the page of the last digest whose publish named one, as `Choices`. A registered link with
+// that name takes its place.
+export async function epicPages(root: string, epic: string): Promise<Page[]> {
+  await requireShare(root)
+  const [links, page] = await Promise.all([readLinks(root, epic), readDigestPage(root, epic)])
+  if (page === null || links.some(({ name }) => name.toLowerCase() === DIGEST_PAGE.toLowerCase())) return links
+  const { url, number, at, shown } = page
+  // The count of the files, not their content: to read each line of a long log takes many seconds on a network share.
+  const lines = (await list(acted(root, epic))).filter(name => RECORD.exec(name)?.[1] === 'line')
+
+  return [...links, { name: DIGEST_PAGE, url, digest: { number, at, fresh: Math.max(0, lines.length - shown) } }]
 }
 
 export async function readEpic(root: string, epic: string): Promise<Epic> {

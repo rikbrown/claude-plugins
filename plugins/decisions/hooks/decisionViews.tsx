@@ -4,6 +4,8 @@ import type { On, RenderElement } from 'claude-code'
 import { holdsLine, isLive, isLook, isStop, parseLineId, plural, splitBody, splitTitle } from '../log/contract.ts'
 import type { Decision, DecisionOption, LogLine, Message } from '../types'
 import { EMPTY_ACTS, openActs } from './acts'
+import { CELL_GAP, cellRow, separated, widthOf } from './band'
+import type { Cell } from './band'
 import { cardText } from './cardText'
 import { LIVE_COLOR, MARKS, PANE, REPLY_COLOR, TITLE_COLOR } from './constants'
 import { TOOL } from './decisionHooks'
@@ -13,6 +15,8 @@ import { actRows, bandButtons, lookRows, yoursRows } from './lookViews'
 import { EMPTY_LOOKS, isDrained, unreadCount } from './looks'
 import { changeMessages, readMessages } from './messageStore'
 import { jump, jumpToMessage, openPane, readExpanded, show, showReplies, toast, toggleExpanded } from './navigation'
+import { EMPTY_PAGES } from './pages'
+import { linkCells, linkRows, pageGroup } from './pageViews'
 import { answerable, answersOf, dismiss, firstLine, laterNote, statusOf } from './replies'
 import { truncate } from './text'
 
@@ -40,6 +44,7 @@ export type PaneRow = {
 // The engine reads an atom only from a const of the file that uses it.
 const acts = atom({ plugin: 'decisions', key: 'acts' } as const, EMPTY_ACTS)
 const looks = atom({ plugin: 'decisions', key: 'looks' } as const, EMPTY_LOOKS)
+const pages = atom({ plugin: 'decisions', key: 'pages' } as const, EMPTY_PAGES)
 const showClosed = atom({ plugin: 'decisions', key: 'showClosed' } as const, false)
 
 export function registerDecisionViews(on: On) {
@@ -64,6 +69,7 @@ export function registerDecisionViews(on: On) {
         </Box>
       )
     }
+    if (request.action === 'link') return linkRows($.ui.resolve(e), request.items)
     if (request.action === 'yours' || request.action === 'yours-done') {
       return actRows($.ui.resolve(e), request, await read($, acts), e.props.tool_use_id)
     }
@@ -131,38 +137,62 @@ export function registerDecisionViews(on: On) {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const [value, seen, yours, messages] = await Promise.all([readLedger($), read($, looks), read($, acts), readMessages($)])
+    const [value, seen, yours, linked, messages] = await Promise.all([
+      readLedger($),
+      read($, looks),
+      read($, acts),
+      read($, pages),
+      readMessages($),
+    ])
     const open = openInOrder(value)
     const unread = answersOf(messages).filter(answer => !answer.isRead)
-    if (e.props.hasSurvey || open.length + unreadCount(seen) + openActs(yours).length + unread.length === 0) return next(e)
+    if (e.props.hasSurvey) return next(e)
     const ui = $.ui.resolve(e)
     const { Box, Button, Text } = ui
-    const others = bandButtons(ui, seen, yours, () => void openPane($, true))
+    const openIt = () => void openPane($, true)
+    const others = bandButtons(ui, seen, yours, openIt)
     if (unread.length > 0) {
-      others.push(
-        <Button key="band-unread" plain onPress={() => void showReplies($)}>
-          <Text color={REPLY_COLOR}>
-            {MARKS.reply} {unread.length} unread
-          </Text>
-        </Button>,
-      )
+      const text = `${MARKS.reply} ${unread.length} unread`
+      others.push({
+        text,
+        element: (
+          <Button key="band-unread" plain onPress={() => void showReplies($)}>
+            <Text color={REPLY_COLOR}>{text}</Text>
+          </Button>
+        ),
+      })
     }
+    const stops = open.map((decision): Cell => {
+      const press = () => void show($, decision)
+      const { id } = decision
+      if (!isLive(decision.title)) return { text: id, element: <Button key={`band-${id}`} label={id} plain onPress={press} /> }
+      const text = `LIVE ${id}`
+
+      return {
+        text,
+        element: (
+          <Button key={`band-${id}`} plain onPress={press}>
+            <Text bold inverse color={LIVE_COLOR}>
+              {text}
+            </Text>
+          </Button>
+        ),
+      }
+    })
+    const count = `${MARKS.open} ${plural(open.length, 'stop')}`
+    const counts = [
+      ...(open.length > 0 ? [{ text: count, element: <Text dimColor>{count}</Text> }, ...stops] : []),
+      ...separated(ui, others, open.length > 0),
+    ]
+    const taken = counts.length > 0 ? widthOf(counts) + CELL_GAP : 0
+    const links = linkCells(ui, linked, e.props.bodyColumns - taken, openIt)
+    if (counts.length + links.length === 0) return next(e)
+    if (links.length === 0) return cellRow(ui, counts)
 
     return (
-      <Box flexDirection="row" gap={1}>
-        {open.length > 0 ? <Text dimColor>{MARKS.open} {plural(open.length, 'stop')}</Text> : null}
-        {open.map(decision =>
-          isLive(decision.title) ? (
-            <Button key={`band-${decision.id}`} plain onPress={() => void show($, decision)}>
-              <Text bold inverse color={LIVE_COLOR}>
-                LIVE {decision.id}
-              </Text>
-            </Button>
-          ) : (
-            <Button key={`band-${decision.id}`} label={decision.id} plain onPress={() => void show($, decision)} />
-          ),
-        )}
-        {others.flatMap((button, index) => (open.length + index > 0 ? [<Text dimColor>·</Text>, button] : [button]))}
+      <Box flexDirection="row" justifyContent="space-between" width="100%">
+        {cellRow(ui, counts, 0)}
+        {cellRow(ui, links)}
       </Box>
     )
   })
@@ -170,10 +200,11 @@ export function registerDecisionViews(on: On) {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
     const { Box, Button, Markdown, Text } = ui
-    const [value, seen, yours, messages, now, shown, isClosedShown] = await Promise.all([
+    const [value, seen, yours, linked, messages, now, shown, isClosedShown] = await Promise.all([
       readLedger($),
       read($, looks),
       read($, acts),
+      read($, pages),
       readMessages($),
       $.clock.now(),
       readExpanded($),
@@ -183,7 +214,7 @@ export function registerDecisionViews(on: On) {
     const asked = answerable(messages)
     const lines = lookRows($, ui, seen, { shown, now })
     const listed = yoursRows($, ui, yours)
-    if (value.decisions.length + lines.length + seen.hidden + listed.length + asked.length === 0) {
+    if (value.decisions.length + lines.length + seen.hidden + listed.length + linked.items.length + asked.length === 0) {
       return (
         <Box paddingX={PANE_PAD_X}>
           <Text dimColor>No decisions in this worktree and no messages in this session.</Text>
@@ -354,6 +385,7 @@ export function registerDecisionViews(on: On) {
 
     return (
       <Box flexDirection="column" paddingX={PANE_PAD_X}>
+        {pageGroup(ui, linked, now)}
         {value.decisions.length > 0 && all.length === 0 ? <Text dimColor>No open decisions.</Text> : null}
         {group(<Text bold color={LIVE_COLOR}>Live in production · {live.length}</Text>, live.map(waitingRow))}
         {group(<Text dimColor>Work waits · {work.length}</Text>, work.map(waitingRow))}

@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 
 import { parseLineId } from '../log/contract.ts'
 import { parseActId } from './acts'
-import { answerActs, answerChange, answerList, answerLog } from './decisionActions'
+import { answerActs, answerChange, answerList, answerRecords } from './decisionActions'
 import { parseDecisionId, parseRequest } from './ledger'
 import { load } from './ledgerStore'
 import { findLook, readLook } from './lookStore'
@@ -32,7 +32,8 @@ export function registerDecisionHooks(on: On) {
       case 'list':
         return answerList($, request.query, isSubagent)
       case 'log':
-        return answerLog($, request, call)
+      case 'link':
+        return answerRecords($, request, call)
       case 'yours':
       case 'yours-done':
         return answerActs($, request, call)
