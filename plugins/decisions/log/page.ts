@@ -1,6 +1,6 @@
 import type { Alarm } from '../types/index.d.ts'
 import { KINDS, LIKELY_KINDS, holdsLine, isLook, isUrl, plural, splitTitle, stopWords } from './contract.ts'
-import { numberByLine } from './digests.ts'
+import { numberByLine, publishedRuns } from './digests.ts'
 import { openStops, raisesByClause } from './store.ts'
 import type { Run } from './digests.ts'
 import type { Epic, StoredLine, StoredRuling, StoredStop } from './store.ts'
@@ -34,11 +34,9 @@ export const redLines = ({ look }: Groups) => look.filter(isRed)
 export type Digest = { number: number; at: number; lines: StoredLine[] }
 
 // The published digests, oldest first, each with the lines that it showed first; and the lines that none has shown.
-const publishedRuns = (epic: Epic) => epic.runs.filter(run => run.end?.outcome === 'published')
-
 export function splitDigests(epic: Epic): { earlier: Digest[]; fresh: StoredLine[] } {
   const shown = new Set<string>()
-  const earlier = publishedRuns(epic).map(({ at, end }, index) => {
+  const earlier = publishedRuns(epic.runs).map(({ at, end }, index) => {
     const ids = new Set(end!.lines)
     const lines = epic.lines.filter(line => ids.has(line.id) && !shown.has(line.id))
     for (const line of lines) shown.add(line.id)
@@ -74,7 +72,7 @@ function looksBySession(epic: Epic): string[] {
 }
 
 export function newRulings(epic: Epic): StoredRuling[] {
-  const shown = new Set(publishedRuns(epic).flatMap(run => run.end!.rulings))
+  const shown = new Set(publishedRuns(epic.runs).flatMap(run => run.end!.rulings))
 
   return epic.rulings.filter(ruling => !shown.has(ruling.id))
 }

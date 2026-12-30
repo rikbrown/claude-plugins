@@ -78,6 +78,14 @@ export async function createOnce(path: string, body: string): Promise<boolean> {
   }
 }
 
+// Makes the file of the next free number after `last`. Many writers can do it at once, and each gets its own number.
+export async function createNext(directory: string, last: number, body: string): Promise<number> {
+  let next = last + 1
+  while (!(await createOnce(join(directory, String(next)), body))) next += 1
+
+  return next
+}
+
 // A file of another machine is data. A link is not followed: it could name any file of this machine. A pipe does not
 // block the open.
 const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK

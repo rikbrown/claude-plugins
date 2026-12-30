@@ -1,6 +1,6 @@
 // Shared by the mod and by the command `bin/decisions-log`: no Node import here, and no engine import.
 
-import type { Alarm, Common, Kind, LineRuling, LogLine, LogRecord, Stop, StopEvent } from '../types/index.d.ts'
+import type { Alarm, Common, Kind, LineRuling, LinkRecord, LogLine, LogRecord, Stop, StopEvent } from '../types/index.d.ts'
 
 // `words`: the short name on the card and the digest, and in the notification script of the person.
 export const CLAUSES = [
@@ -176,6 +176,8 @@ const LIMITS = {
   session: 255,
   uid: 64,
   step: 4000,
+  name: 20,
+  url: 2000,
 }
 
 // The end of a text of an earlier version can be empty, or longer than a record takes.
@@ -187,6 +189,25 @@ export function textError(field: keyof typeof LIMITS, value: unknown, included =
   if (value.trim() === '') return `${field} is empty.`
 
   return value.length > LIMITS[field] ? `${field} has at most ${LIMITS[field]} characters${included && `, ${included} included`}.` : null
+}
+
+const CONTROL = /[\p{C}\p{Zl}\p{Zp}]/u
+
+// A URL that the band can open. Only a terminal opens another scheme than https.
+export const isPageUrl = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= LIMITS.url && value.startsWith('https://') && isUrl(value) && !CONTROL.test(value)
+
+// One change of a page link from the model's or the shell's fields, or from a stored record.
+export function parseLink({ name, url = null }: Record<string, unknown>, common: Common): LinkRecord | { error: string } {
+  const trimmed = typeof name === 'string' ? name.trim() : name
+  const error = textError('name', trimmed)
+  if (error !== null) return { error }
+  if (CONTROL.test(trimmed as string)) return { error: 'name must be one line of plain text.' }
+  if (url !== null && !isPageUrl(url)) {
+    return { error: `url must be an https URL of at most ${LIMITS.url} characters. To remove the link, give no url.` }
+  }
+
+  return { type: 'link', ...common, name: trimmed as string, url }
 }
 
 const TEXT_FIELDS = ['did', 'why', 'other', 'undo', 'ref'] as const
@@ -307,7 +328,9 @@ export function parseRecord(input: unknown): LogRecord | { error: string } {
       return parseStop(fields, common)
     case 'ruling':
       return parseRuling(fields, common)
+    case 'link':
+      return parseLink(fields, common)
     default:
-      return { error: 'type must be line, stop or ruling.' }
+      return { error: 'type must be line, stop, ruling or link.' }
   }
 }

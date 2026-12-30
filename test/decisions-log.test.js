@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { SHARE_MISSING_EXIT, groupOpen, parseLine, parseLineId, refsOf } from '../plugins/decisions/log/contract.ts';
+import { SHARE_MISSING_EXIT, groupOpen, isLook, parseLine, parseLineId, refsOf } from '../plugins/decisions/log/contract.ts';
 import { endRun, startRun } from '../plugins/decisions/log/digests.ts';
 import { currentStops, readEpic, stateHash, writeEntries } from '../plugins/decisions/log/store.ts';
 
@@ -608,6 +608,22 @@ test('parseLine keeps only the fields of a line, and a line ID is L and a number
   assert.deepEqual(['l14', ' L014 ', '14', 'D14', 'L1x'].map(parseLineId), ['L14', 'L14', null, null, null]);
 });
 
+test('a line in the format before 0.6.0, which has no look, is read as it is', withRoot(async ({ root, files }) => {
+  const formats = [{}, { visible: true, noScreenshot: 'Words only' }, { alarm: 'drift' }];
+  for (const [index, fields] of formats.entries()) {
+    const { type: _type, at, session, ...given } = line({ did: 'Kept ' + index, ...fields });
+    const parsed = parseLine(given, { at, session });
+    assert.deepEqual(parsed, line({ did: 'Kept ' + index, ...fields }));
+    assert.equal(isLook(parsed), 'alarm' in fields);
+    await writeEntries(root, [entry(parsed)]);
+  }
+  assert.equal(files().filter(name => name.startsWith('line-')).length, 3);
+  const { lines, damaged } = await readEpic(root, EPIC);
+  assert.deepEqual(damaged, []);
+  assert.deepEqual(lines.map(({ id: _id, ...fields }) => fields).sort((left, right) => (left.did < right.did ? -1 : 1)),
+    formats.map((fields, index) => line({ did: 'Kept ' + index, ...fields })));
+}));
+
 test('a kept ruling on a line that does not exist is refused', withRoot(async ({ root }) => {
   await writeEntries(root, [entry(line())]);
   assert.equal(await refusalOf(root, { type: 'ruling', at: 1, session: 'one', line: 'L99', ruling: 'undo it' }, true), 'L99 is not a line of shop/previews.');
@@ -914,4 +930,129 @@ test('the page counts the look lines of each session, and those with a ruling', 
   const order = [...html.matchAll(/<h2>([^<]+)|<strong>([^<]+)/g)].map(([, heading, did]) => heading ?? did);
   assert.deepEqual(order, ['Look (4)', 'Red one', 'Look three', 'Look two', 'Look one', 'Most likely to change (1)', 'A gate']);
   assert.match(html, /<p>Look lines of this epic: one 3 \(1 with a ruling\) · two 1<\/p>/);
+}));
+
+const LEDGER = 'https://example.test/ledger';
+const PLAN = 'https://example.test/plan';
+const CHOICES = 'https://example.test/choices';
+const linkRecord = (name, url, at = 1000) => ({ type: 'link', at, session: 'one', name, url });
+const linker = log => ({
+  link: (...given) => log(['link', '--epic', EPIC, ...given]),
+  links: async () => JSON.parse((await log(['links', '--epic', EPIC])).stdout),
+});
+const publishWith = (log, command, options) => log(['digest', '--epic', EPIC, '--publish', command], options);
+
+test('a link keeps its place when its URL changes, and goes last when it was removed', withRoot(async ({ log, acted }) => {
+  const { link, links } = linker(log);
+  assert.deepEqual(await links(), []);
+  assert.equal((await link('Ledger', PLAN)).stdout, 'Linked Ledger in shop/previews (a new directory: check the name).');
+  await link('Test plan', PLAN);
+  assert.equal((await link('ledger', LEDGER)).stdout, 'Linked ledger in shop/previews.');
+  assert.deepEqual(await links(), [{ name: 'ledger', url: LEDGER }, { name: 'Test plan', url: PLAN }]);
+  await link('ledger', LEDGER);
+  assert.equal(readdirSync(join(acted, 'links')).length, 3);
+  assert.equal((await link('LEDGER')).stdout, 'Removed the link LEDGER from shop/previews.');
+  assert.deepEqual(await links(), [{ name: 'Test plan', url: PLAN }]);
+  await link('Ledger', LEDGER);
+  assert.deepEqual((await links()).map(({ name }) => name), ['Test plan', 'Ledger']);
+}));
+
+test('a link with a wrong name or URL is refused, and so is the removal of an unknown one', withRoot(async ({ root, log }) => {
+  const { link } = linker(log);
+  const cases = [
+    [[], /^name must be text\.$/],
+    [['x'.repeat(21), LEDGER], /^name has at most 20 characters\.$/],
+    [['Two\nlines', LEDGER], /^name must be one line of plain text\.$/],
+    [['Red\u001b[31m', LEDGER], /^name must be one line of plain text\.$/],
+    [['Ledger', 'http://example.test/'], /^url must be an https URL/],
+    [['Ledger', ''], /^url must be an https URL/],
+    [['Ledger', LEDGER + '\u0007x'], /^url must be an https URL/],
+    [['Ledger', LEDGER + '/' + 'x'.repeat(2000)], /^url must be an https URL/],
+    [['Test', 'plan', PLAN], /^link needs a name, in quotes/],
+    [['Ledger'], /^Ledger is not a registered link of shop\/previews\. It has none\.$/],
+  ];
+  for (const [given, expected] of cases) {
+    const { code, stderr } = await link(...given);
+    assert.equal(code, 2, JSON.stringify(given));
+    assert.match(stderr, expected);
+  }
+  assert.deepEqual(readdirSync(root), ['.agent-share-ready']);
+  await link('Ledger', LEDGER);
+  assert.match((await link('Ledgr')).stderr, /Registered: Ledger\.$/);
+  rmSync(join(root, '.agent-share-ready'));
+  assert.deepEqual([(await link('Plan', PLAN)).code, (await log(['links', '--epic', EPIC])).code], [75, 75]);
+}));
+
+test('30 writers at once lose no link', withRoot(async ({ log }) => {
+  const { link, links } = linker(log);
+  const names = Array.from({ length: 30 }, (_, index) => 'Page ' + index);
+  await Promise.all(names.map(name => link(name, LEDGER)));
+  assert.deepEqual((await links()).map(({ name }) => name).sort(), names.toSorted());
+}));
+
+test('a kept change of a link does not replace a later one, and a damaged file is passed over', withRoot(async ({ root, log, acted }) => {
+  const { links } = linker(log);
+  const write = (record, isRetry) => refusalOf(root, record, isRetry);
+  await write(linkRecord('Ledger', LEDGER, 2000));
+  await write(linkRecord('Plan', PLAN, 2000));
+  assert.equal(await write(linkRecord('Ledger', PLAN, 1000), true), null);
+  assert.equal(await write(linkRecord('Plan', null, 1000), true), null);
+  assert.equal(await write(linkRecord('Other', null, 1000), true), null);
+  writeFileSync(join(acted, 'links', '3'), '');
+  writeFileSync(join(acted, 'links', '4'), JSON.stringify(linkRecord('Bad', 'javascript:alert(1)')));
+  writeFileSync(join(acted, 'links', '5'), JSON.stringify(line()));
+  assert.deepEqual(await links(), [{ name: 'Ledger', url: LEDGER }, { name: 'Plan', url: PLAN }]);
+  assert.equal(await write(linkRecord('Plan', null, 3000), true), null);
+  assert.deepEqual((await links()).map(({ name }) => name), ['Ledger']);
+}));
+
+test('a digest records the last URL line of its publish, and the page is a link with its number and its new lines', withRoot(async ({ add, log, rule }) => {
+  const { link, links } = linker(log);
+  await link('Ledger', LEDGER);
+  await add();
+  const publish = `echo 'see ${PLAN} there'; echo '${PLAN}'; printf '\\033[32m${CHOICES}\\033[0m\\r\\n'; echo 'http://example.test/'; echo done`;
+  const { code, stdout } = await publishWith(log, publish);
+  assert.equal(code, 0);
+  assert.match(stdout, /^see https:[^]*^done$[^]*^Digest 1 [^]*^Published\.$\nThe recorded URL of the page: https:\/\/example\.test\/choices$/m);
+  const [ledger, choices] = await links();
+  assert.deepEqual(ledger, { name: 'Ledger', url: LEDGER });
+  assert.deepEqual([choices.name, choices.url, choices.digest.number, choices.digest.fresh], ['Choices', CHOICES, 1, 0]);
+  assert.ok(Math.abs(Date.now() - choices.digest.at) < 60_000);
+
+  await add({ did: 'Second' });
+  await add({ did: 'Third' });
+  assert.equal((await links())[1].digest.fresh, 2);
+  assert.equal((await publishWith(log, `echo '${PLAN}'; exit 3`)).code, 1);
+  assert.deepEqual([(await links())[1].url, (await links())[1].digest.number], [CHOICES, 1]);
+  assert.match((await publishWith(log, 'true')).stdout, /no URL of the page is recorded\.$/);
+  const [, kept] = await links();
+  assert.deepEqual([kept.url, kept.digest.number, kept.digest.fresh], [CHOICES, 2, 0]);
+
+  await rule('L1', 'undo it');
+  await publishWith(log, `printf '%s' '${PLAN}'`);
+  assert.equal((await links())[1].url, PLAN);
+  await link('choices', LEDGER);
+  assert.deepEqual((await links())[1], { name: 'choices', url: LEDGER });
+  await link('Choices');
+  assert.equal((await links())[1].digest.number, 3);
+}));
+
+test('the end of a publish does not wait for a process that left its group and holds its output', withRoot(async ({ add, log, root }) => {
+  await add();
+  const script = join(root, 'leave.mjs');
+  writeFileSync(script, `import { spawn } from 'node:child_process';
+    spawn('/bin/sleep', ['15'], { detached: true, stdio: ['ignore', 'inherit', 'ignore'] }).unref();
+    console.log('${CHOICES}');`);
+  const started = Date.now();
+  const { code, stdout } = await publishWith(log, `'${process.execPath}' '${script}'`);
+  assert.deepEqual([code, stdout.split('\n').at(-1)], [0, 'The recorded URL of the page: ' + CHOICES]);
+  assert.ok(Date.now() - started < 12_000);
+}));
+
+test('a digest whose caller stops reading still records its end', withRoot(async ({ add, log, root }) => {
+  await add();
+  const publish = `for i in 1 2 3 4 5 6; do echo '${CHOICES}'; sleep 0.1; done`;
+  await publishWith(log, publish, { onStart: child => child.stdout.destroy() });
+  const { runs } = await readEpic(root, EPIC);
+  assert.deepEqual([runs[0].end?.outcome, runs[0].end?.url], ['published', CHOICES]);
 }));

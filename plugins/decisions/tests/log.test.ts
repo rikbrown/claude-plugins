@@ -199,7 +199,7 @@ test('the epic of the first call holds for later calls, also with no decision', 
   const { result } = await $.tool.call({ tool: TOOL, action: 'log', items: [line, line] })
   expect(result).toBe('Logged 2 lines in shop/previews. No card and no ring: the next digest shows them. Continue the work.')
   expect(commands.map(({ argv }) => argv.slice(1))).toEqual([['write'], ['write']])
-  expect(commands[0]!.argv[0]).toEqual(expect.stringMatching(/\/decisions\/bin\/decisions-log$/))
+  expect(commands[0]!.argv[0]).toBe(new URL('../bin/decisions-log', (import.meta as unknown as { url: string }).url).pathname)
   expect((await $.tool.call({ tool: TOOL, action: 'list' })).result).toBe('Epic: shop/previews\n\nThe ledger of this worktree is empty.')
 })
 

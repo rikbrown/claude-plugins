@@ -4,7 +4,7 @@ import type { On } from 'claude-code'
 
 import { isLook } from '../log/contract.ts'
 import type { Entry, Outcome } from '../log/contract.ts'
-import type { Look } from '../types'
+import type { Look, Page } from '../types'
 
 export const TOOL = 'mcp__decisions__decisions'
 export const ROOT = '/tmp/worktree'
@@ -71,14 +71,16 @@ function memoryStore(on: On, stored: Record<string, unknown>) {
 }
 
 type LooksAnswer = { count: number; lines: Look[] } | Partial<Ran>
-export type HostOptions = { answer?: (command: Command) => Answer | Promise<Answer>; stored?: Record<string, unknown>; root?: () => string; hasPane?: boolean; isNarrow?: boolean; looks?: (epic: string) => LooksAnswer | Promise<LooksAnswer> }
+type LinksAnswer = Page[] | Partial<Ran>
+export type HostOptions = { answer?: (command: Command) => Answer | Promise<Answer>; stored?: Record<string, unknown>; root?: () => string; hasPane?: boolean; isNarrow?: boolean; looks?: (epic: string) => LooksAnswer | Promise<LooksAnswer>; links?: (epic: string) => LinksAnswer | Promise<LinksAnswer> }
 
 // The engine beneath the plugin. `opened`: each pane that opened. `commands`: each run of `decisions-log`, oldest
 // first. Its answer is the one that `answer` gives, or success. `lookRuns`: the arguments of each `looks` and `read` run,
-// which are not in `commands`: they run beside the calls.
-export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane = true, isNarrow = false, looks }: HostOptions = {}) {
+// which are not in `commands`: they run beside the calls. `linkRuns`: the epic of each `links` run.
+export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane = true, isNarrow = false, looks, links }: HostOptions = {}) {
   const commands: Command[] = []
   const lookRuns: string[] = []
+  const linkRuns: string[] = []
   const opened: string[] = []
   const store = memoryStore(on, stored)
   const clock = mock.clock(on, { now: 1_000 })
@@ -102,6 +104,13 @@ export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane =
 
       return { value: { ...ranLook, isStdoutTruncated: false, isStderrTruncated: false } }
     }
+    if (name === 'links') {
+      linkRuns.push(epic!)
+      const answered = (await links?.(epic!)) ?? []
+      const ranLinks = { exitCode: 0, stdout: '', stderr: '', ...(Array.isArray(answered) ? { stdout: JSON.stringify(answered) } : answered) }
+
+      return { value: { ...ranLinks, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     const stdin = e.init?.stdin
     const command = { argv: [...e.argv], entries: stdin ? (JSON.parse(stdin).entries as Entry[]) : [] }
     commands.push(command)
@@ -110,7 +119,7 @@ export function host(on: On, { answer, stored = {}, root = () => ROOT, hasPane =
     return { value: { ...ran, isStdoutTruncated: false, isStderrTruncated: false } }
   })
 
-  return { clock, commands, lookRuns, opened, store }
+  return { clock, commands, lookRuns, linkRuns, opened, store }
 }
 
 export const start = ($: Engine) => $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })

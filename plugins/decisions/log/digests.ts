@@ -1,8 +1,8 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { isTime } from './contract.ts'
-import { acted, ageOf, createOnce, list, listNumbers, readAll, readJson, requireShare, writeOnce } from './files.ts'
+import { isPageUrl, isTime } from './contract.ts'
+import { acted, ageOf, createNext, createOnce, list, listNumbers, readAll, readJson, requireShare, writeOnce } from './files.ts'
 import { HOLD_MS } from './limits.ts'
 
 // `lines` and `rulings`: the IDs that the page showed as new. `state`: a hash of all that it showed. `latest`: the number
@@ -13,6 +13,8 @@ export type RunEnd = {
   lines: string[]
   rulings: string[]
   state: string
+  // Where the publish command put the page, when its output says it.
+  url?: string
 }
 // One run of `digest`. `end`: null while it runs, or when it stopped with no end.
 export type Run = { number: number; at: number; end: RunEnd | null }
@@ -43,20 +45,12 @@ export async function lineOf(root: string, epic: string, lineId: string): Promis
 // The number that a page shows for each line: the lowest.
 export const numberByLine = (numbers: Map<number, string>) => new Map([...numbers].reverse().map(([number, id]) => [id, number]))
 
-// Gives the line the next free number. Many writers can do it at once: only one of them can make each file.
-async function giveNumber(directory: string, id: string, last: number): Promise<number> {
-  let next = last + 1
-  while (!(await createOnce(join(directory, String(next)), id))) next += 1
-
-  return next
-}
-
 // The number of a new look line. It reads no other number, so it is quick in a long log.
 export async function numberLook(root: string, epic: string, id: string): Promise<number> {
   const directory = numbersOf(root, epic)
   await mkdir(directory, { recursive: true })
 
-  return giveNumber(directory, id, (await listNumbers(directory)).at(-1) ?? 0)
+  return createNext(directory, (await listNumbers(directory)).at(-1) ?? 0, id)
 }
 
 // Gives each line without a number the next free one, in the given order. Only the digest that holds the epic calls it.
@@ -67,7 +61,7 @@ export async function giveNumbers(root: string, epic: string, lineIds: string[])
   const numbered = new Set(numbers.values())
   let last = (await listNumbers(directory)).at(-1) ?? 0
   for (const id of lineIds.filter(candidate => !numbered.has(candidate))) {
-    last = await giveNumber(directory, id, last)
+    last = await createNext(directory, last, id)
     numbers.set(last, id)
   }
 
@@ -78,9 +72,14 @@ const isIds = (value: unknown): value is string[] => Array.isArray(value) && val
 
 async function readEnd(path: string): Promise<RunEnd | null> {
   const end = (await readJson(path)) as RunEnd | null
+  if (!(end && isIds(end.lines) && isIds(end.rulings) && Number.isInteger(end.latest))) return null
+  const { url, ...rest } = end
 
-  return end && isIds(end.lines) && isIds(end.rulings) && Number.isInteger(end.latest) ? end : null
+  return isPageUrl(url) ? end : rest
 }
+
+// Oldest first. The place in this list is the number of the digest.
+export const publishedRuns = (runs: Run[]) => runs.filter(run => run.end?.outcome === 'published')
 
 export async function readRuns(root: string, epic: string): Promise<Run[]> {
   const directory = runsOf(root, epic)

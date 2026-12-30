@@ -4,7 +4,7 @@ import type { EngineInterface, On, PromptOrigin } from 'claude-code'
 import { ROUTING } from '../log/contract.ts'
 import { MARKS, REPLY_COLOR } from './constants'
 import { load } from './ledgerStore'
-import { refreshLooks } from './lookStore'
+import { refreshEpic } from './lookStore'
 import { changeMessages, readMessages } from './messageStore'
 import { forgetPlace, jumpToNextReply } from './navigation'
 import {
@@ -140,7 +140,7 @@ export function registerReplyHooks(on: On) {
     }
     // A failed read keeps the ledger that the pane shows.
     await load($).catch(() => undefined)
-    refreshLooks($, false)
+    refreshEpic($, false)
 
     return next(context.length === 0 ? e : { ...e, context })
   }).catch(($, e, next) => next(e))
@@ -186,7 +186,7 @@ export function registerReplyHooks(on: On) {
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
-    refreshLooks($, false)
+    refreshEpic($, false)
     const last = thread.pending.at(-1) ?? null
     thread.pending = []
     await closeTurn($, last)

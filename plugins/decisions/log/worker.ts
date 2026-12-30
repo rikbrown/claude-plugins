@@ -8,13 +8,13 @@ import { text } from 'node:stream/consumers'
 import { parseArgs } from 'node:util'
 
 import type { LogRecord } from '../types/index.d.ts'
-import { ALARMS, EPIC_HELP, KINDS, SHARE_MISSING_EXIT, isEpic, isRef, parseLine, parseLineId, plural, splitTitle } from './contract.ts'
+import { ALARMS, EPIC_HELP, KINDS, SHARE_MISSING_EXIT, isEpic, isRef, parseLine, parseLineId, parseLink, plural, splitTitle } from './contract.ts'
 import type { Entry } from './contract.ts'
 import { endRun, giveNumbers, numberByLine, startRun } from './digests.ts'
 import type { RunEnd } from './digests.ts'
 import { ShareMissing, readAll } from './files.ts'
 import { dateTime, groupLines, inOrder, lastShown, newRulings, newsOf, pageHtml, redLines, splitDigests } from './page.ts'
-import { findStops, logRoot, openStops, readEpic, readLooks, readPicture, shotPath, stateHash, unreadLooks, writeEntries } from './store.ts'
+import { epicPages, findStops, logRoot, openStops, readEpic, readLooks, readPicture, shotPath, stateHash, unreadLooks, writeEntries } from './store.ts'
 import type { Epic, StoredLine } from './store.ts'
 
 // Each picture can have 10 MB.
@@ -40,13 +40,19 @@ const USAGE = `usage:
   EOF
   decisions-log show --epic E L14 [L15 ...]
   decisions-log digest --epic E --publish COMMAND
-      COMMAND is a shell command that publishes the directory "$1". Its lines stay new until it exits 0.
+      COMMAND is a shell command that publishes the directory "$1". Its lines stay new until it exits 0. The last output
+      line that is an https URL becomes the link of the page.
   decisions-log stops '#12' [ENG-34 ...]
       The open stops of every epic that name one of these, as JSON.
   decisions-log looks --epic E
       The unread look lines, as JSON.
   decisions-log read --epic E L14 [L15 ...]
       Marks look lines as read by the person.
+  decisions-log link --epic E NAME [URL]
+      Shows a page of the epic in the band and the pane of each session. The same name replaces the URL, and no URL
+      removes the link.
+  decisions-log links --epic E
+      The page links, as JSON.
   decisions-log write     entries as JSON on stdin (the decisions tool)`
 
 type End = Omit<RunEnd, 'latest'> & { epic: string; number: number }
@@ -58,7 +64,7 @@ export type Answer = { exitCode: number; text: string; built?: Page }
 
 class Refusal extends Error {}
 
-const COMMANDS = ['add', 'digest', 'show', 'rule', 'stops', 'looks', 'read', 'write']
+const COMMANDS = ['add', 'digest', 'show', 'rule', 'stops', 'looks', 'read', 'link', 'links', 'write']
 
 // The name of the worktree that holds the cwd.
 function sessionName(): string {
@@ -245,6 +251,15 @@ async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'buil
   const { epic } = values
   if (!isEpic(epic)) throw new Refusal(EPIC_HELP)
   const common = { at: Date.now(), session: values.session ?? sessionName() }
+  if (command === 'link') {
+    if (positionals.length > 2) throw new Refusal('link needs a name, in quotes when it has a space, and a URL.')
+    const [name, url] = positionals
+    const link = parseLink({ name, url }, common)
+    if ('error' in link) throw new Refusal(link.error)
+    const place = await writeOne(epic, link)
+
+    return link.url === null ? `Removed the link ${link.name} from ${place}.` : `Linked ${link.name} in ${place}.`
+  }
   const ids = positionals.map(parseLineId).filter(id => id !== null)
   if (ids.length !== positionals.length) throw new Refusal('a line ID looks like L14.')
 
@@ -266,6 +281,7 @@ async function run(argv: string[]): Promise<string | Pick<Answer, 'text' | 'buil
     return show(epic, ids)
   }
   if (command === 'looks') return JSON.stringify(await unreadLooks(logRoot(), epic))
+  if (command === 'links') return JSON.stringify(await epicPages(logRoot(), epic))
   if (command === 'read') {
     if (ids.length === 0) throw new Refusal('read needs a line ID, such as L14.')
     const unknown = await readLooks(logRoot(), epic, ids)

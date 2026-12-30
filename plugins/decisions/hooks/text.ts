@@ -12,3 +12,14 @@ export function ageText(ms: number): string {
 
   return ms < 2 * DAY_MS ? plural(Math.floor(ms / HOUR_MS), 'hour') : plural(Math.floor(ms / DAY_MS), 'day')
 }
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+// `today 08:03`, or `29 Dec 08:03`.
+export function dayTime(at: number, now: number): string {
+  const date = new Date(at)
+  const isToday = date.toDateString() === new Date(now).toDateString()
+  const [hours, minutes] = [date.getHours(), date.getMinutes()].map(part => String(part).padStart(2, '0'))
+
+  return `${isToday ? 'today' : `${date.getDate()} ${MONTHS[date.getMonth()]}`} ${hours}:${minutes}`
+}
