@@ -12,6 +12,15 @@ export type OpenFiles = { pid: string; program: string; files: string[] }
 // A terminal of Orca, with the command line program of the Orca that runs it.
 export type Terminal = { program: string; handle: string }
 
+// An interactive agent in a terminal. Its conversation is absent while it cannot take mail.
+export type AgentProcess = { agent: string; key: string; terminal?: string; conversation?: Conversation }
+
+// `deliver` answers false when it left the text out, because a person's draft or a menu is in the way.
+export type Conversation = { id: string; name: string; deliver: (text: string, attempt: Attempt) => Promise<boolean> }
+
+// Text that a terminal may already have is typed again, and goes in no other way. `setPending` keeps that on disk.
+export type Attempt = { isRepeat: boolean; setPending: (isPending: boolean) => void }
+
 export type Running = { start: string; isForeground: boolean; terminal?: string; orca?: Terminal }
 
 export async function readOpenFiles(programs: readonly string[]): Promise<OpenFiles[]> {

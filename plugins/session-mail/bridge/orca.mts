@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { RUN_TIMEOUT_MS, type Terminal, run } from './shared.mts'
+import { type Attempt, RUN_TIMEOUT_MS, type Terminal, run } from './shared.mts'
 
 const RULE = /^─{10,}$/
 // How long Orca looks for the start of a turn. In a busy session, the text joins the turn or waits for its end.
@@ -8,36 +8,41 @@ const SUBMIT_WAIT_S = 2
 
 type Answer<T> = { result?: T; error?: { code?: string; data?: { effectsApplied?: boolean } } }
 
-type Sent = { send: { prompt?: { stages: string[]; observation: string } } }
+type Sent = { send: { accepted?: boolean; prompt?: { stages: string[] } } }
 
-// Orca may have typed the text. To type the same text again is safe, and any other way to deliver it is not.
-export class UnprovedError extends Error {}
-
-// Types a prompt for the agent in this terminal. The answer is false when nothing was typed.
-export async function type(terminal: Terminal, text: string): Promise<boolean> {
-  if (!isPromptEmpty(await readScreen(terminal))) {
+// Types a prompt for the agent in the terminal with this screen. The answer is false when this typed nothing.
+export async function type(terminal: Terminal, screen: readonly string[], text: string, { isRepeat, setPending }: Attempt): Promise<boolean> {
+  if (!isPromptEmpty(screen)) {
     return false
   }
+  setPending(true)
   // Orca types the text of one request ID once, so a repeat only reads the receipt.
   const request = createHash('sha256').update(`${terminal.handle} ${text}`).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5')
   const { result, error } = await call<Sent>(terminal, 'send', ['--text', text, '--enter', '--wait-submit', String(SUBMIT_WAIT_S), '--retry-request', request])
-  if (error?.data?.effectsApplied === false) {
+  if (error?.data?.effectsApplied === false || result?.send.accepted === false) {
+    // A refused repeat says nothing about the first time.
+    setPending(isRepeat)
+
     return false
   }
-  const { stages = [], observation } = result?.send.prompt ?? {}
-  // Without a new turn, an empty prompt box shows that the agent took the text.
-  if (stages.includes('turn_started') || observation === 'permission' || (result && isPromptEmpty(await readScreen(terminal).catch(() => [])))) {
+  if (result?.send.prompt?.stages.includes('turn_started')) {
     return true
   }
-  throw new UnprovedError(`orca terminal send gave no proof (${error?.code ?? 'no answer'})`)
+  // Without a new turn, an empty prompt box shows that the agent took the text. After `operation_unknown`, Orca typed it
+  // earlier and had no result, for example because a menu opened before its Enter.
+  if ((result || error?.code === 'operation_unknown') && isPromptEmpty(await readScreen(terminal))) {
+    return true
+  }
+  throw new Error(`orca terminal send gave no proof (${error?.code ?? 'no answer'})`)
 }
 
 // The last line of the screen tells what has the keyboard. A line that is not known here can mean a draft or a menu.
 export function isPromptEmpty(screen: readonly string[]): boolean {
   const lines = screen.map(line => line.trim())
   const last = lines.findLast(line => line !== '') ?? ''
-  // Antigravity has another last line while it works.
-  const isBoxEmpty = lines.some((line, at) => line === '>' && RULE.test(lines[at - 1] ?? '') && RULE.test(lines[at + 1] ?? ''))
+  // Antigravity has another last line while it works. Its background tasks are between that line and the prompt box.
+  const at = lines.findLastIndex(line => /^[>!]/.test(line))
+  const isBoxEmpty = lines[at] === '>' && RULE.test(lines[at - 1] ?? '') && RULE.test(lines[at + 1] ?? '')
 
   return /^(← for agents · )?\? for shortcuts/.test(last) || (isBoxEmpty && /^(esc to cancel|press ↑ to edit queued)/.test(last))
 }

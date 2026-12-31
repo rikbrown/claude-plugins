@@ -31,11 +31,14 @@ const FREE = {
   busy: ['⣽ Generating...', RULE, '>', RULE, 'esc to cancel            auto · Gemini'],
   codex: ['› Ask Codex to do anything', CODEX_MODEL, '  ← for agents · ? for shortcuts            f2 to view'],
   codexBusy: [CODEX_BUSY, '› Ask Codex to do anything', CODEX_MODEL, '  ← for agents · ? for shortcuts            f2 to view'],
+  tasks: ['⣽ Generating...', RULE, '>', RULE, '● [12:47:25] sleep 25 && echo slept    running', RULE, 'esc to cancel            auto · Gemini'],
   queued: ['▸ Earlier message (alt+m to send immediately)', RULE, '>', RULE, '  press ↑ to edit queued messages            auto · Gemini'],
 };
 const HELD = {
   draft: [RULE, '> half a sent', RULE, '                         auto · Gemini'],
   busyDraft: ['⣽ Generating...', RULE, '> half a sent', RULE, 'esc to cancel            auto · Gemini'],
+  draftBelowOldBox: [RULE, '>', RULE, '⣽ Generating...', RULE, '> half a sent', RULE, 'esc to cancel            auto · Gemini'],
+  menuBelowOldBox: [RULE, '>', RULE, 'Run this command?', '> 1. Yes, run command', '  4. No, cancel', 'esc to cancel            auto · Gemini'],
   longDraft: [RULE, '>', '  second line', RULE, '                         auto · Gemini'],
   shellMode: [RULE, '! Plan mode: research & plan only (shift+tab to cycle)', RULE, ' activated bash mode · esc to cancel       auto · Gemini'],
   commands: [RULE, '> /', RULE, '> /add-dir   Add a directory', 'esc to cancel            auto · Gemini'],
@@ -80,7 +83,7 @@ async function withBridge(run) {
   const script = (path, text) => writeFileSync(path, `#!/bin/sh\n${text}\n`, { mode: 0o755 });
   script(join(bin, 'lsof'), `[ -s '${dir}/lsof' ] && cat '${dir}/lsof'`);
   script(join(bin, 'ps'), `cat '${dir}/ps'`);
-  // Orca types nothing twice for one request ID, and nothing into a menu that it knows.
+  // Orca types nothing twice for one request ID, and nothing into a menu that it knows. `slow` is a send that takes long.
   script(join(bin, 'orca'), `
 [ ! -e '${dir}/orca-down' ] || { echo 'Orca is not running'; exit 1; }
 [ "$2" = send ] || exec cat '${dir}/screen'
@@ -88,6 +91,7 @@ async function withBridge(run) {
 for request; do :; done
 [ -e "${dir}/request-$request" ] || printf '%s\\0' "$4" "$9" >> '${dir}/typed'
 touch "${dir}/request-$request"
+[ ! -e '${dir}/slow' ] || sleep 5
 [ ! -e '${dir}/screen-after' ] || mv '${dir}/screen-after' '${dir}/screen'
 cat '${dir}/receipt'`);
   script(program, `[ ! -e '${dir}/refuse' ] || { echo refused >&2; exit 1; }\nprintf '%s\\0' "$CODEX_HOME" "$@" >> '${dir}/queued'`);
@@ -107,7 +111,8 @@ cat '${dir}/receipt'`);
     renameSync(join(dir, `${name}.new`), join(dir, name));
   };
   const screen = (name, file = 'screen') => replace(file, JSON.stringify({ ok: true, result: { terminal: { source: 'screen', tail: { ...FREE, ...HELD }[name] } } }));
-  const receipt = (...stages) => replace('receipt', JSON.stringify({ ok: true, result: { send: { prompt: { stages, observation: 'supported' } } } }));
+  const receipt = (...stages) => replace('receipt', JSON.stringify({ ok: true, result: { send: { accepted: true, prompt: { stages, observation: 'supported' } } } }));
+  const noReceipt = (code, data) => replace('receipt', JSON.stringify({ ok: false, error: { code, data } }));
   // A process has threads, the one that it switched to last at the end. A process of Antigravity has a conversation.
   const show = (...processes) => {
     replace('ps', processes.map(({ pid, tty = 'ttys001', state = 'S+', terminal = 'ORCA_TERMINAL_HANDLE=term_1' }) =>
@@ -173,7 +178,7 @@ cat '${dir}/receipt'`);
   receipt('input_accepted', 'turn_started');
   start();
   try {
-    await run({ dir, home, state: join(client, 'bridge'), show, know, send, poll, rows, listed, queued, letters, shell, start, stop, output: () => output, knowConversation, screen, receipt, typed, typedLetters });
+    await run({ dir, home, state: join(client, 'bridge'), show, know, send, poll, rows, listed, queued, letters, shell, start, stop, output: () => output, knowConversation, screen, receipt, noReceipt, replace, agyHome, typed, typedLetters });
   } catch (error) {
     throw new Error(`${error.message}\nThe bridge said: ${output}`, { cause: error });
   } finally {
@@ -435,4 +440,80 @@ test('the mailbox follows an Antigravity process to a new conversation', () => w
   assert.equal((await rows()).length, 1);
   await send('laptop/Next work', 'to the window');
   await until(() => typedLetters().length > 0, 'mail');
+}));
+
+test('an agent whose database cannot be read does not hold up the mail of the other', () => withBridge(async ({ agyHome, show, know, knowConversation, send, rows, listed, letters, typedLetters, output }) => {
+  know(row(LOGIN));
+  knowConversation({ id: REVIEW });
+  show({ pid: 1, threads: [LOGIN] }, { pid: 2, conversation: REVIEW, terminal: 'ORCA_TERMINAL_HANDLE=term_2' });
+  await listed(LOGIN_ADDRESS);
+  await listed(REVIEW_ADDRESS);
+  const path = join(agyHome, 'conversation_summaries.db');
+  renameSync(path, `${path}.away`);
+  await send(REVIEW_ADDRESS, 'later');
+  await send(LOGIN_ADDRESS, 'now');
+  await until(() => letters().length > 0, 'mail');
+  await pause(3_500);
+  assert.equal(output().match(/cannot read a session of antigravity/g).length, 1);
+  assert.equal((await rows()).filter(({ isOnline }) => isOnline).length, 2);
+  renameSync(`${path}.away`, path);
+  await until(() => typedLetters().length > 0, 'mail after the failure');
+  assert.deepEqual([typedLetters(), letters()], [['later'], [[LOGIN, 'now']]]);
+}));
+
+test('after a restart, text that Orca may have typed enters once, and no control characters', () => withBridge(async ({ state, show, know, send, screen, receipt, listed, letters, typedLetters, start, stop, output }) => {
+  know(row(LOGIN));
+  show({ pid: 1, threads: [LOGIN] });
+  await listed(LOGIN_ADDRESS);
+  receipt('input_accepted');
+  screen('codexBusy');
+  screen('codexDraft', 'screen-after');
+  await send(LOGIN_ADDRESS, 'one\0\x1b[201~\r\n\ttwo');
+  await until(() => output().includes('orca terminal send gave no proof'), 'report of the missing proof');
+  await stop();
+  await send(LOGIN_ADDRESS, 'three');
+  start();
+  await pause(4_000);
+  assert.deepEqual([typedLetters(), letters()], [['one[201~\n\ttwo'], []]);
+  screen('codex');
+  await until(() => letters().length > 0, 'next mail');
+  assert.deepEqual([typedLetters(), letters()], [['one[201~\n\ttwo'], [[LOGIN, 'three']]]);
+  await until(() => readdirSync(state).every(name => /^ENTERED=\nPENDING=$/m.test(readFileSync(join(state, name), 'utf8'))), 'report to the hub');
+}));
+
+test('mail that Orca typed before a menu opened enters when the prompt box is empty', () => withBridge(async ({ show, knowConversation, send, screen, receipt, noReceipt, listed, typedLetters, output }) => {
+  knowConversation({ id: REVIEW });
+  show({ pid: 1, conversation: REVIEW });
+  await listed(REVIEW_ADDRESS);
+  // Orca took none of this text.
+  noReceipt('terminal_not_writable', { effectsApplied: false });
+  await send(REVIEW_ADDRESS, 'one');
+  await until(() => typedLetters().length === 1, 'refused mail');
+  await pause(1_000);
+  assert.equal(output(), '');
+
+  screen('approval');
+  noReceipt('agent_prompt_blocked');
+  await pause(3_500);
+  screen('idle');
+  screen('approval', 'screen-after');
+  await until(() => output().includes('gave no proof (agent_prompt_blocked)'), 'report of the menu');
+  noReceipt('operation_unknown');
+  screen('idle');
+  await send(REVIEW_ADDRESS, 'two');
+  receipt('input_accepted', 'turn_started');
+  await until(() => typedLetters().includes('two'), 'next mail');
+  assert.deepEqual(typedLetters(), ['one', 'two']);
+}));
+
+test('the hub hears about mail that enters while the session ends', () => withBridge(async ({ dir, state, show, knowConversation, send, rows, listed, typedLetters }) => {
+  knowConversation({ id: REVIEW });
+  show({ pid: 1, conversation: REVIEW });
+  await listed(REVIEW_ADDRESS);
+  writeFileSync(join(dir, 'slow'), '');
+  await send(REVIEW_ADDRESS, 'ping');
+  await until(() => typedLetters().length === 1, 'mail');
+  show();
+  await until(() => readdirSync(state).length === 0, 'end of the session');
+  assert.deepEqual(await rows(), []);
 }));

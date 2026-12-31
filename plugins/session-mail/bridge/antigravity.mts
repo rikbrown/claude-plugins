@@ -1,50 +1,36 @@
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import type { AgentProcess } from './bridge.mts'
-import { type } from './orca.mts'
-import { type OpenFiles, nameOf, readTerminalProcesses } from './shared.mts'
+import { readScreen, type } from './orca.mts'
+import { type Conversation, type OpenFiles, type Running, nameOf } from './shared.mts'
 
 const LOCK = /^(.*)\/presence\/([0-9a-f-]{36})\.lock$/
 
-type Conversation = { title: string; workspaces: string; isNested: number }
+type Summary = { title: string; workspaces: string; isNested: number }
 
 // Antigravity holds a lock file open for the conversation that it shows, from the first turn on.
-export async function findAntigravity(open: readonly OpenFiles[]): Promise<AgentProcess[]> {
-  const holders = open.flatMap(({ pid, files }) => {
-    const [, home, id] = files.map(file => LOCK.exec(file)).find(lock => lock !== null) ?? []
-
-    return home && id ? [{ pid, home, id }] : []
-  })
-  if (holders.length === 0) {
-    return []
+export function readAntigravity({ files }: OpenFiles, { isForeground, orca }: Running): Conversation | undefined {
+  const [, home, id] = files.map(file => LOCK.exec(file)).find(lock => lock !== null) ?? []
+  // Behind a suspended session there is a shell, which would run the mail as commands.
+  if (!home || !id || !orca || !isForeground) {
+    return undefined
   }
-  const running = await readTerminalProcesses(holders.map(({ pid }) => pid))
+  const summary = readSummary(home, id)
 
-  return holders.flatMap(({ pid, home, id }) => {
-    const { start, isForeground, terminal, orca } = running.get(pid) ?? {}
-    const known = orca ? readConversation(home, id) : undefined
-    // A run of `agy -p` counts as nested.
-    if (!orca || known?.isNested) {
-      return []
-    }
-    // Behind a suspended session there is a shell, which would run the mail as commands.
-    const conversation = known && isForeground ? {
-      id,
-      name: nameOf(known.title, decodeURIComponent(JSON.parse(known.workspaces)[0] ?? '')),
-      deliver: (text: string) => type(orca, text),
-    } : undefined
-
-    return [{ agent: 'antigravity', key: `${pid} ${start}`, terminal, conversation }]
-  })
+  // A run of `agy -p` counts as nested.
+  return summary && !summary.isNested ? {
+    id,
+    name: nameOf(summary.title, decodeURIComponent(JSON.parse(summary.workspaces)[0] ?? '')),
+    deliver: async (text, attempt) => type(orca, await readScreen(orca), text, attempt),
+  } : undefined
 }
 
-function readConversation(home: string, id: string): Conversation | undefined {
+function readSummary(home: string, id: string): Summary | undefined {
   const database = new DatabaseSync(join(home, 'conversation_summaries.db'), { readOnly: true })
   try {
     return database
       .prepare('SELECT title, workspace_uris AS workspaces, non_top_level AS isNested FROM conversation_summaries WHERE conversation_id = ?')
-      .get(id) as Conversation | undefined
+      .get(id) as Summary | undefined
   } finally {
     database.close()
   }

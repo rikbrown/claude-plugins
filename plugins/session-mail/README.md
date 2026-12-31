@@ -244,7 +244,7 @@ so treat a token like a password.
 | Hub: `~/.session-mail-hub/machines.json` | Machine names, with a SHA-256 hash of each token |
 | Hub: `~/.session-mail-hub/state.json` | Known sessions and the mail that waits, as plain text |
 | Each machine: `~/.config/session-mail/env` | The hub's URL and this machine's token |
-| Each machine: `~/.config/session-mail/bridge/` | The sessions that the bridge serves, with the IDs of mail that just entered |
+| Each machine: `~/.config/session-mail/bridge/` | The sessions that the bridge serves, with the IDs of mail that just entered or that a terminal may have |
 
 The hub writes its files so that only your user can read them. It deletes a message when the receiver reports that the
 message entered its conversation. `SESSION_MAIL_HUB_DIR` and `SESSION_MAIL_CONFIG` change the two locations.
@@ -277,8 +277,12 @@ For the sessions that the bridge serves:
 
 - A session is on the list from its first turn. After `/new` in Codex, mail waits for the first turn of the new thread.
   After `/clear` in Antigravity, it enters the new conversation. The name on the list can be up to 50 seconds old.
-- If the bridge or the agent is killed in the moment between the delivery of a message and the note of it on disk, that
-  message can enter twice.
+- If the agent is killed in the moment between the delivery of a message and the note of it on disk, that message can enter
+  twice. The same is true for the bridge while it uses `codex queue`.
+- When Orca gives no proof that a message entered, the bridge sends that message in no other way, so that it cannot enter
+  twice. Later mail for that session waits until its prompt box is empty.
+- If the agent ends or is suspended in the moment between the look at the screen and the typing, the shell of that terminal
+  gets the text.
 - The text of the mail is an argument of `codex queue` or `orca terminal send`. So other users of the machine can see it
   for a moment in the list of processes, and on Linux a prompt of more than 128 KB does not enter, and holds up the mail
   after it.
@@ -298,5 +302,6 @@ For Codex sessions:
 For Antigravity sessions:
 
 - Mail waits at the hub while Orca does not run, and while the session is suspended with Ctrl+Z.
-- Several messages that arrive during a turn enter together, as one prompt.
+- Mail that arrives during a turn waits in the queue of Antigravity, and all of it enters as one prompt when the turn ends.
+  If Antigravity is killed before that, the mail is lost.
 - The bridge leaves out `agy -p`, subagents and conversations in the shared server of Antigravity.
