@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { isPromptEmpty } from '../plugins/session-mail/bridge/antigravity.mts';
 import { createHub, machineStore } from '../plugins/session-mail/hub/hub.mjs';
 
 const BRIDGE = fileURLToPath(new URL('../plugins/session-mail/bridge/bridge.mts', import.meta.url));
@@ -17,6 +18,27 @@ const ALICE = 'aaaaaaaa-0000-4000-8000-000000000001';
 const LOGIN = '01a2cbf1-f3d0-7f43-9935-ddd854e3e5fc';
 const OTHER = '01a2cbf1-ee1b-7503-b64f-30f4d77ed29f';
 const LOGIN_ADDRESS = 'laptop/Fix login [ddd854e3]';
+const REVIEW = 'f3f976f7-1fbb-4a8b-8068-493b16153113';
+const REVIEW_ADDRESS = 'laptop/Review the parser [f3f976f7]';
+
+const RULE = '─'.repeat(60);
+// The end of the screen of Antigravity 1.6.7, by what the session does.
+const FREE = {
+  idle: [RULE, '>', RULE, '? for shortcuts            auto · Gemini'],
+  hint: [RULE, '> Plan mode: research & plan only (shift+tab to cycle)', RULE, '? for shortcuts            plan · Gemini'],
+  busy: ['⣽ Generating...', RULE, '>', RULE, 'esc to cancel            auto · Gemini'],
+  queued: ['▸ Earlier message (alt+m to send immediately)', RULE, '>', RULE, '  press ↑ to edit queued messages            auto · Gemini'],
+};
+const HELD = {
+  draft: [RULE, '> half a sent', RULE, '                         auto · Gemini'],
+  busyDraft: ['⣽ Generating...', RULE, '> half a sent', RULE, 'esc to cancel            auto · Gemini'],
+  longDraft: [RULE, '>', '  second line', RULE, '                         auto · Gemini'],
+  shellMode: [RULE, '! Plan mode: research & plan only (shift+tab to cycle)', RULE, ' activated bash mode · esc to cancel       auto · Gemini'],
+  commands: [RULE, '> /', RULE, '> /add-dir   Add a directory', 'esc to cancel            auto · Gemini'],
+  approval: [RULE, 'Run this command?', '> 1. Yes, run command', '  4. No, cancel', 'esc to cancel            auto · Gemini'],
+  shell: [RULE, '>', RULE, '[1]  + 36198 suspended  agy', '➜  orders git:(main)'],
+  unreadable: [],
+};
 
 const row = (id, more = {}) => ({ id, source: 'cli', kind: 'user', name: 'Fix login', cwd: '/work/orders', ...more });
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -49,21 +71,42 @@ async function withBridge(run) {
   const script = (path, text) => writeFileSync(path, `#!/bin/sh\n${text}\n`, { mode: 0o755 });
   script(join(bin, 'lsof'), `[ -s '${dir}/lsof' ] && cat '${dir}/lsof'`);
   script(join(bin, 'ps'), `cat '${dir}/ps'`);
+  // Orca types nothing twice for one request ID, and nothing into a menu that it knows.
+  script(join(bin, 'orca'), `
+[ ! -e '${dir}/orca-down' ] || { echo 'Orca is not running'; exit 1; }
+[ "$2" = send ] || exec cat '${dir}/screen'
+[ ! -e '${dir}/menu' ] || { echo '{"ok":false,"error":{"code":"agent_prompt_blocked"}}'; exit 1; }
+for request; do :; done
+[ -e "${dir}/request-$request" ] || printf '%s\\0' "$4" "$9" >> '${dir}/typed'
+touch "${dir}/request-$request"
+[ ! -e '${dir}/screen-after' ] || mv '${dir}/screen-after' '${dir}/screen'
+cat '${dir}/receipt'`);
   script(program, `[ ! -e '${dir}/refuse' ] || { echo refused >&2; exit 1; }\nprintf '%s\\0' "$CODEX_HOME" "$@" >> '${dir}/queued'`);
 
   const path = join(home, 'state_5.sqlite');
   const database = new DatabaseSync(path);
   database.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT, thread_source TEXT, name TEXT, cwd TEXT)');
   const know = ({ id, source, kind, name, cwd }) => database.prepare('INSERT OR REPLACE INTO threads VALUES (?, ?, ?, ?, ?)').run(id, source, kind, name, cwd);
-  // A process has threads, the one that it switched to last at the end.
+  const agyHome = join(dir, 'antigravity');
+  mkdirSync(agyHome);
+  const summaries = new DatabaseSync(join(agyHome, 'conversation_summaries.db'));
+  summaries.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT, non_top_level NUMERIC)');
+  const knowConversation = ({ id, title = 'Review the parser', nested = 0 }) =>
+    summaries.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?, ?)').run(id, title, '["file:///work/my%20orders"]', nested);
+  const replace = (name, text) => {
+    writeFileSync(join(dir, `${name}.new`), text);
+    renameSync(join(dir, `${name}.new`), join(dir, name));
+  };
+  const screen = (name, file = 'screen') => replace(file, JSON.stringify({ ok: true, result: { terminal: { source: 'screen', tail: { ...FREE, ...HELD }[name] } } }));
+  const receipt = (...stages) => replace('receipt', JSON.stringify({ ok: true, result: { send: { prompt: { stages, observation: 'supported' } } } }));
+  // A process has threads, the one that it switched to last at the end. A process of Antigravity has a conversation.
   const show = (...processes) => {
-    const replace = (name, text) => {
-      writeFileSync(join(dir, `${name}.new`), text);
-      renameSync(join(dir, `${name}.new`), join(dir, name));
-    };
-    replace('ps', processes.map(({ pid, tty = 'ttys001', terminal = 'term_1' }) =>
-      `${pid} ${tty} Thu Dec 31 11:52:40 2026     codex -c x.ORCA_TERMINAL_HANDLE='term_0' HOME=/me ORCA_TERMINAL_HANDLE=${terminal} A=b\n`).join(''));
-    replace('lsof', processes.map(({ pid, threads }) => {
+    replace('ps', processes.map(({ pid, tty = 'ttys001', state = 'S+', terminal = 'ORCA_TERMINAL_HANDLE=term_1' }) =>
+      `${pid} ${tty} ${state} Thu Dec 31 11:52:40 2026     codex -c x.ORCA_TERMINAL_HANDLE='term_0' HOME=/me ${terminal} ORCA_CLI_BIN_DIR=${bin} A=b\n`).join(''));
+    replace('lsof', processes.map(({ pid, threads, conversation }) => {
+      if (conversation) {
+        return `p${pid}\nfcwd\nn/work\nf20\nn${agyHome}/presence\nf21\nn${agyHome}/presence/${conversation}.lock\n`;
+      }
       const locks = threads.map((id, at) => {
         const lock = join(home, 'thread-writer-locks', `${id}.lock`);
         writeFileSync(lock, '');
@@ -95,6 +138,12 @@ async function withBridge(run) {
     );
   };
   const letters = () => queued().flatMap(({ thread, letters }) => letters.map(letter => [thread, letter]));
+  const typed = () => {
+    const words = existsSync(join(dir, 'typed')) ? readFileSync(join(dir, 'typed'), 'utf8').split('\0').slice(0, -1) : [];
+
+    return Array.from({ length: words.length / 2 }, (_, at) => ({ terminal: words[at * 2], text: words[at * 2 + 1] }));
+  };
+  const typedLetters = () => typed().flatMap(({ text }) => [...text.matchAll(/^<mail .*>\n([^]*?)\n<\/mail>$/gm)].map(([, body]) => body));
   const shell = async (args, more) => {
     const child = spawn(CLI, args, { env: { ...env, ...more }, stdio: ['ignore', 'pipe', 'inherit'] });
     await once(child, 'close');
@@ -111,9 +160,11 @@ async function withBridge(run) {
     await once(bridge, 'close');
   };
   show();
+  screen('idle');
+  receipt('input_accepted', 'turn_started');
   start();
   try {
-    await run({ dir, home, state: join(client, 'bridge'), show, know, send, poll, rows, listed, queued, letters, shell, start, stop, output: () => output });
+    await run({ dir, home, state: join(client, 'bridge'), show, know, send, poll, rows, listed, queued, letters, shell, start, stop, output: () => output, knowConversation, screen, receipt, typed, typedLetters });
   } catch (error) {
     throw new Error(`${error.message}\nThe bridge said: ${output}`, { cause: error });
   } finally {
@@ -121,6 +172,7 @@ async function withBridge(run) {
     server.closeAllConnections();
     server.close();
     database.close();
+    summaries.close();
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -128,7 +180,7 @@ async function withBridge(run) {
 test('a Codex session gets mail, answers, and gets the answer to that', () => withBridge(async ({ home, state, show, know, send, poll, listed, queued, letters, shell }) => {
   know(row(LOGIN));
   know(row(OTHER, { name: null, cwd: '/' }));
-  show({ pid: 1, threads: [LOGIN] }, { pid: 2, threads: [OTHER], terminal: 'term_2' });
+  show({ pid: 1, threads: [LOGIN] }, { pid: 2, threads: [OTHER], terminal: 'ORCA_TERMINAL_HANDLE=term_2' });
   assert.equal((await listed(LOGIN_ADDRESS)).agent, 'codex');
   await listed('laptop/unnamed [30f4d77e]');
 
@@ -224,4 +276,108 @@ test('a session that ended leaves the list, and gets its mail when it is resumed
   show({ pid: 7, threads: [LOGIN] });
   await until(() => letters().length > 0, 'mail');
   assert.deepEqual(letters(), [[LOGIN, 'for later']]);
+}));
+
+test('an Antigravity session gets mail, answers, and gets the answer to that', () => withBridge(async ({ show, knowConversation, send, poll, listed, typed, typedLetters, shell }) => {
+  knowConversation({ id: REVIEW });
+  show({ pid: 1, conversation: REVIEW });
+  assert.equal((await listed(REVIEW_ADDRESS)).agent, 'antigravity');
+
+  await poll();
+  await send(REVIEW_ADDRESS, 'ping\n\n  on two lines', { from: 'Plan', session: ALICE, listener: ALICE });
+  const [first] = await until(() => typed().length > 0 && typed(), 'mail');
+  assert.equal(first.terminal, 'term_1');
+  assert.match(first.text, /session-mail send .*<mail from="desk\/Plan \[aaaaaaaa\]" sent=/s);
+
+  await shell(['send', 'desk/Plan', '--from', 'x', 'pong'], { ANTIGRAVITY_CONVERSATION_ID: REVIEW });
+  await shell(['send', 'desk/Plan', '--from', 'x', 'from a subagent'], { ANTIGRAVITY_CONVERSATION_ID: '3ee37aec-27a0-4600-9a31-4a330f422a75' });
+  const { mail } = await poll();
+  assert.deepEqual(mail.map(({ text, from, canReply }) => [text, from, canReply]), [['pong', REVIEW_ADDRESS, true], ['from a subagent', 'laptop/x', false]]);
+  await send(mail[0].from, 'thanks');
+  await until(() => typed().length === 2, 'answer');
+  assert.deepEqual(typedLetters(), ['ping\n\n  on two lines', 'thanks']);
+}));
+
+test('print runs, servers and sessions outside Orca get no mailbox', () => withBridge(async ({ show, knowConversation, rows, listed }) => {
+  const [PRINT, SERVER, OUTSIDE] = [1, 2, 3].map(digit => `${digit}${REVIEW.slice(1)}`);
+  knowConversation({ id: PRINT, nested: 1 });
+  knowConversation({ id: SERVER });
+  knowConversation({ id: OUTSIDE });
+  knowConversation({ id: REVIEW, title: '' });
+  show(
+    { pid: 1, conversation: PRINT }, { pid: 2, conversation: SERVER, tty: '??' },
+    { pid: 3, conversation: OUTSIDE, terminal: 'B=c' }, { pid: 4, conversation: REVIEW },
+  );
+  await listed('laptop/my orders [f3f976f7]');
+  assert.equal((await rows()).length, 1);
+}));
+
+test('only a known screen with an empty prompt box takes mail', () => {
+  for (const [name, screen] of Object.entries(FREE)) {
+    assert.equal(isPromptEmpty(screen), true, name);
+  }
+  for (const [name, screen] of Object.entries(HELD)) {
+    assert.equal(isPromptEmpty(screen), false, name);
+  }
+});
+
+test('mail waits while a draft, a menu or a shell has the keyboard of Antigravity', () => withBridge(async ({ dir, show, knowConversation, send, screen, listed, typedLetters, output }) => {
+  knowConversation({ id: REVIEW });
+  show({ pid: 1, conversation: REVIEW });
+  await listed(REVIEW_ADDRESS);
+  screen('draft');
+  await send(REVIEW_ADDRESS, 'ping');
+  await pause(3_500);
+  assert.deepEqual(typedLetters(), [], 'draft');
+  // Orca can see a menu that opened after the look at the screen.
+  writeFileSync(join(dir, 'menu'), '');
+  screen('idle');
+  await pause(3_500);
+  assert.deepEqual(typedLetters(), [], 'menu');
+  // A suspended session leaves its screen, and its terminal runs a shell.
+  show({ pid: 1, conversation: REVIEW, state: 'T' });
+  rmSync(join(dir, 'menu'));
+  await pause(3_500);
+  assert.deepEqual(typedLetters(), [], 'suspended');
+  assert.equal(output(), '');
+
+  show({ pid: 1, conversation: REVIEW });
+  await until(() => typedLetters().length > 0, 'mail');
+}));
+
+test('mail for Antigravity enters once when the receipt is late, and waits while Orca is down', () => withBridge(async ({ dir, state, show, knowConversation, send, screen, receipt, listed, typedLetters, output }) => {
+  knowConversation({ id: REVIEW });
+  show({ pid: 1, conversation: REVIEW });
+  await listed(REVIEW_ADDRESS);
+  const saved = () => readdirSync(state).map(name => readFileSync(join(state, name), 'utf8')).join('');
+  writeFileSync(join(dir, 'orca-down'), '');
+  await send(REVIEW_ADDRESS, 'secret');
+  await until(() => output().includes('orca terminal read failed (no answer)'), 'report of the failure');
+  assert.ok(!output().includes('secret'));
+
+  // The text is typed, but its Enter shows no effect yet.
+  receipt('input_accepted');
+  screen('draft', 'screen-after');
+  rmSync(join(dir, 'orca-down'));
+  await until(() => typedLetters().length === 1, 'mail');
+  await pause(1_000);
+  assert.match(saved(), /^ENTERED=$/m);
+  screen('busy');
+  await until(() => /^ENTERED=.+$/m.test(saved()), 'note of the mail');
+  await send(REVIEW_ADDRESS, 'next');
+  await until(() => typedLetters().length === 2, 'next mail');
+  assert.deepEqual(typedLetters(), ['secret', 'next']);
+}));
+
+test('the mailbox follows an Antigravity process to a new conversation', () => withBridge(async ({ show, knowConversation, send, rows, listed, typedLetters }) => {
+  const NEXT = '09a57822-a930-4483-8d1d-b202b41c23be';
+  knowConversation({ id: REVIEW });
+  show({ pid: 1, conversation: REVIEW });
+  await listed(REVIEW_ADDRESS);
+  knowConversation({ id: NEXT, title: 'Next work' });
+  show({ pid: 1, conversation: NEXT });
+  await listed('laptop/Next work [09a57822]');
+  assert.equal((await rows()).length, 1);
+  await send('laptop/Next work', 'to the window');
+  await until(() => typedLetters().length > 0, 'mail');
 }));

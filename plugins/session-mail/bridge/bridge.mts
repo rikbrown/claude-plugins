@@ -6,7 +6,9 @@ import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { type Mail, SHELL_ANSWER, frameMail, parseSettings } from '../hooks/mail.ts'
+import { findAntigravity } from './antigravity.mts'
 import { findCodex } from './codex.mts'
+import { type OpenFiles, readOpenFiles } from './shared.mts'
 
 const SCAN_MS = 3_000
 const RETRY_MS = 3_000
@@ -17,13 +19,15 @@ const MAX_BACKOFF_MS = 30_000
 // An interactive agent in a terminal. Its conversation is absent while it cannot take mail.
 export type AgentProcess = { agent: string; key: string; terminal?: string; conversation?: Conversation }
 
-type Conversation = { id: string; name: string; deliver: (text: string) => Promise<void> }
+// `deliver` answers false when it left the text out, because a person's draft or a menu is in the way.
+type Conversation = { id: string; name: string; deliver: (text: string) => Promise<boolean> }
 
 type Saved = { session: string; name: string; entered: string[] }
 
 type Mailbox = Saved & { listener: string; process?: AgentProcess }
 
-const FINDERS: readonly (() => Promise<AgentProcess[]>)[] = [findCodex]
+const PROGRAMS = ['codex', 'agy']
+const FINDERS: readonly ((open: readonly OpenFiles[]) => Promise<AgentProcess[]>)[] = [findCodex, findAntigravity]
 
 const config = process.env.SESSION_MAIL_CONFIG ?? join(homedir(), '.config/session-mail/env')
 // One file for each mailbox, with the listener as its name. bin/session-mail reads them too.
@@ -69,7 +73,8 @@ async function callHub<T>(route: string, body: object, timeoutMs = CALL_TIMEOUT_
 }
 
 async function findProcesses(): Promise<Map<string, AgentProcess>> {
-  const found = await Promise.all(FINDERS.map(find => find()))
+  const open = await readOpenFiles(PROGRAMS)
+  const found = await Promise.all(FINDERS.map(find => find(open)))
 
   return new Map(found.flat().map(process => [listenerOf(process), process]))
 }
@@ -136,10 +141,9 @@ async function serve(mailbox: Mailbox): Promise<void> {
 async function enter(mailbox: Mailbox, mail: readonly Mail[]): Promise<boolean> {
   // The last scan can be older than a /new in that terminal.
   const conversation = (await findProcesses()).get(mailbox.listener)?.conversation
-  if (!conversation) {
+  if (!(await conversation?.deliver(frameMail(mail, SHELL_ANSWER)))) {
     return false
   }
-  await conversation.deliver(frameMail(mail, SHELL_ANSWER))
   save(mailbox, { entered: mail.map(({ id }) => id) })
 
   return true

@@ -1,0 +1,58 @@
+import { execFile } from 'node:child_process'
+import { basename } from 'node:path'
+import { promisify } from 'node:util'
+
+export const run = promisify(execFile)
+
+export const RUN_TIMEOUT_MS = 30_000
+const MAX_OUTPUT = 64 * 1024 * 1024
+
+export type OpenFiles = { pid: string; program: string; files: string[] }
+
+export type Running = { start: string; isForeground: boolean; terminal?: string; variable: (name: string) => string | undefined }
+
+export async function readOpenFiles(programs: readonly string[]): Promise<OpenFiles[]> {
+  const names = programs.flatMap(program => ['-c', program])
+  const { stdout } = await run('lsof', ['-w', '-nP', ...names, '-Fn'], { timeout: RUN_TIMEOUT_MS, maxBuffer: MAX_OUTPUT }).catch(error => {
+    // This is also how lsof says that one of the programs does not run.
+    if (error.code === 1 && !error.stderr) {
+      return error as { stdout: string }
+    }
+    throw error
+  })
+
+  return stdout.split(/^p/m).slice(1).map(text => {
+    const [pid = '', ...lines] = text.split('\n')
+
+    return {
+      pid,
+      program: lines[lines.indexOf('ftxt') + 1]?.slice(1) ?? '',
+      files: lines.filter(line => line.startsWith('n/')).map(line => line.slice(1)),
+    }
+  })
+}
+
+// The shared servers of Codex and Antigravity have no terminal, and hold the conversations of other programs.
+export async function readTerminalProcesses(pids: string[]): Promise<Map<string, Running>> {
+  const { stdout } = await run('ps', ['eww', '-o', 'pid=,tty=,stat=,lstart=,command=', '-p', pids.join(',')], {
+    env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+    timeout: RUN_TIMEOUT_MS,
+    maxBuffer: MAX_OUTPUT,
+  })
+
+  return new Map(
+    stdout.split('\n').flatMap(line => {
+      const [, pid = '', tty = '?', state = '', start = '', rest = ''] =
+        /^\s*(\d+)\s+(\S+)\s+(\S+)\s+(\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+)\s(.*)$/.exec(line) ?? []
+      // The environment follows the arguments, so the last match is the variable.
+      const variable = (name: string) => new RegExp(`.* ${name}=(.*?)(?= \\w+=|$)`).exec(rest)?.[1]
+      const terminal = /^term_[\w-]+/.exec(variable('ORCA_TERMINAL_HANDLE') ?? '')?.[0]
+
+      return tty.startsWith('?') ? [] : [[pid, { start, isForeground: state.includes('+'), terminal, variable }] as const]
+    }),
+  )
+}
+
+export function nameOf(title: string | null, directory: string): string {
+  return (title || basename(directory)).replace(/\s+/g, ' ').trim() || 'unnamed'
+}
