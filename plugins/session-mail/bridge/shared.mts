@@ -9,8 +9,8 @@ const MAX_OUTPUT = 64 * 1024 * 1024
 
 export type OpenFiles = { pid: string; program: string; files: string[] }
 
-// A terminal of Orca, with the command line program of the Orca that runs it.
-export type Terminal = { program: string; handle: string }
+// A terminal of Orca with the agent process in it, and the command line program of the Orca that runs it.
+export type Terminal = { program: string; handle: string; process: string }
 
 // An interactive agent in a terminal. Its conversation is absent while it cannot take mail.
 export type AgentProcess = { agent: string; key: string; terminal?: string; conversation?: Conversation }
@@ -60,7 +60,7 @@ export async function readTerminalProcesses(pids: string[]): Promise<Map<string,
       const variable = (name: string) => new RegExp(`.* ${name}=(.*?)(?= \\w+=|$)`).exec(rest)?.[1]
       const terminal = /^term_[\w-]+/.exec(variable('ORCA_TERMINAL_HANDLE') ?? '')?.[0]
       const bin = variable('ORCA_CLI_BIN_DIR')
-      const orca = terminal && bin ? { program: join(bin, 'orca'), handle: terminal } : undefined
+      const orca = terminal && bin ? { program: join(bin, 'orca'), handle: terminal, process: `${pid} ${start}` } : undefined
 
       return tty.startsWith('?') ? [] : [[pid, { start, isForeground: state.includes('+'), terminal, orca }] as const]
     }),

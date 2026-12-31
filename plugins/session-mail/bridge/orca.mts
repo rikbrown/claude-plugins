@@ -6,6 +6,9 @@ const RULE = /^─{10,}$/
 // How long Orca looks for the start of a turn. In a busy session, the text joins the turn or waits for its end.
 const SUBMIT_WAIT_S = 2
 
+// The request IDs that Orca did not accept. It gives the same answer to a repeat of them.
+const refused = new Set<string>()
+
 type Answer<T> = { result?: T; error?: { code?: string; data?: { effectsApplied?: boolean } } }
 
 type Sent = { send: { accepted?: boolean; prompt?: { stages: string[] } } }
@@ -16,12 +19,16 @@ export async function type(terminal: Terminal, screen: readonly string[], text: 
     return false
   }
   setPending(true)
-  // Orca types the text of one request ID once, so a repeat only reads the receipt.
-  const request = createHash('sha256').update(`${terminal.handle} ${text}`).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5')
+  const request = requestOf(terminal, text)
   const { result, error } = await call<Sent>(terminal, 'send', ['--text', text, '--enter', '--wait-submit', String(SUBMIT_WAIT_S), '--retry-request', request])
+  if (result?.send.accepted === false) {
+    refused.add(request)
+  }
   if (error?.data?.effectsApplied === false || result?.send.accepted === false) {
     // A refused repeat says nothing about the first time.
-    setPending(isRepeat)
+    if (!isRepeat) {
+      setPending(false)
+    }
 
     return false
   }
@@ -33,7 +40,19 @@ export async function type(terminal: Terminal, screen: readonly string[], text: 
   if ((result || error?.code === 'operation_unknown') && isPromptEmpty(await readScreen(terminal))) {
     return true
   }
-  throw new Error(`orca terminal send gave no proof (${error?.code ?? 'no answer'})`)
+  throw new Error(`orca terminal send gave no proof (${error?.code ?? (result ? 'the prompt box is not empty' : 'no answer')})`)
+}
+
+// Orca types the text of one request ID once, so a repeat only reads the receipt. An agent that is resumed in the same
+// terminal is another process, and gets the text again.
+function requestOf({ process }: Terminal, text: string): string {
+  for (let attempt = 0; ; attempt += 1) {
+    const hash = createHash('sha256').update(`${process} ${attempt} ${text}`).digest('hex')
+    const request = hash.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5')
+    if (!refused.has(request)) {
+      return request
+    }
+  }
 }
 
 // The last line of the screen tells what has the keyboard. A line that is not known here can mean a draft or a menu.

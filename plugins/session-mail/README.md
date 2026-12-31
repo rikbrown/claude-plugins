@@ -279,8 +279,9 @@ For the sessions that the bridge serves:
   After `/clear` in Antigravity, it enters the new conversation. The name on the list can be up to 50 seconds old.
 - If the agent is killed in the moment between the delivery of a message and the note of it on disk, that message can enter
   twice. The same is true for the bridge while it uses `codex queue`.
-- When Orca gives no proof that a message entered, the bridge sends that message in no other way, so that it cannot enter
-  twice. Later mail for that session waits until its prompt box is empty.
+- When Orca gives no proof that a message entered, later mail for that session waits until its prompt box is empty. Then
+  the bridge counts the message as entered, also if you deleted its text. If the session ends before that, the message can
+  enter again when you resume it.
 - If the agent ends or is suspended in the moment between the look at the screen and the typing, the shell of that terminal
   gets the text.
 - The text of the mail is an argument of `codex queue` or `orca terminal send`. So other users of the machine can see it

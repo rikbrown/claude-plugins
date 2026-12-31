@@ -89,6 +89,8 @@ async function withBridge(run) {
 [ "$2" = send ] || exec cat '${dir}/screen'
 [ ! -e '${dir}/menu' ] || { echo '{"ok":false,"error":{"code":"agent_prompt_blocked","data":{"effectsApplied":false}}}'; exit 1; }
 for request; do :; done
+[ ! -e "${dir}/kept-$request" ] || exec cat "${dir}/kept-$request"
+if grep -q '"accepted":false' '${dir}/receipt'; then cp '${dir}/receipt' "${dir}/kept-$request"; exec cat '${dir}/receipt'; fi
 [ -e "${dir}/request-$request" ] || printf '%s\\0' "$4" "$9" >> '${dir}/typed'
 touch "${dir}/request-$request"
 [ ! -e '${dir}/slow' ] || sleep 5
@@ -112,6 +114,7 @@ cat '${dir}/receipt'`);
   };
   const screen = (name, file = 'screen') => replace(file, JSON.stringify({ ok: true, result: { terminal: { source: 'screen', tail: { ...FREE, ...HELD }[name] } } }));
   const receipt = (...stages) => replace('receipt', JSON.stringify({ ok: true, result: { send: { accepted: true, prompt: { stages, observation: 'supported' } } } }));
+  const notAccepted = () => replace('receipt', JSON.stringify({ ok: true, result: { send: { accepted: false } } }));
   const noReceipt = (code, data) => replace('receipt', JSON.stringify({ ok: false, error: { code, data } }));
   // A process has threads, the one that it switched to last at the end. A process of Antigravity has a conversation.
   const show = (...processes) => {
@@ -178,7 +181,7 @@ cat '${dir}/receipt'`);
   receipt('input_accepted', 'turn_started');
   start();
   try {
-    await run({ dir, home, state: join(client, 'bridge'), show, know, send, poll, rows, listed, queued, letters, shell, start, stop, output: () => output, knowConversation, screen, receipt, noReceipt, replace, agyHome, typed, typedLetters });
+    await run({ dir, home, state: join(client, 'bridge'), show, know, send, poll, rows, listed, queued, letters, shell, start, stop, output: () => output, knowConversation, screen, receipt, noReceipt, notAccepted, agyHome, typed, typedLetters });
   } catch (error) {
     throw new Error(`${error.message}\nThe bridge said: ${output}`, { cause: error });
   } finally {
@@ -321,7 +324,7 @@ test('mail joins the turn of a busy Codex session, and goes to its queue when ty
   assert.equal(letters().length, 5);
 }));
 
-test('text that Orca may have typed does not go to the queue of Codex too', () => withBridge(async ({ show, know, send, screen, receipt, listed, letters, typedLetters, output }) => {
+test('text that Orca may have typed does not go to the queue of Codex too', () => withBridge(async ({ dir, show, know, send, screen, receipt, listed, letters, typedLetters, output }) => {
   know(row(LOGIN));
   show({ pid: 1, threads: [LOGIN] });
   await listed(LOGIN_ADDRESS);
@@ -333,7 +336,12 @@ test('text that Orca may have typed does not go to the queue of Codex too', () =
   await send(LOGIN_ADDRESS, 'two');
   await pause(4_000);
   assert.deepEqual([typedLetters(), letters()], [['one'], []]);
+  // A refused repeat does not show that the first text is not there.
+  writeFileSync(join(dir, 'menu'), '');
   screen('codex');
+  await pause(4_000);
+  assert.deepEqual([typedLetters(), letters()], [['one'], []]);
+  rmSync(join(dir, 'menu'));
   await until(() => letters().length > 0, 'next mail');
   assert.deepEqual([typedLetters(), letters()], [['one'], [[LOGIN, 'two']]]);
 }));
@@ -516,4 +524,24 @@ test('the hub hears about mail that enters while the session ends', () => withBr
   show();
   await until(() => readdirSync(state).length === 0, 'end of the session');
   assert.deepEqual(await rows(), []);
+}));
+
+test('mail that Orca did not accept enters later, and a resumed session gets mail without a proof again', () => withBridge(async ({ state, show, knowConversation, send, screen, receipt, notAccepted, listed, typedLetters, output }) => {
+  knowConversation({ id: REVIEW });
+  show({ pid: 1, conversation: REVIEW });
+  await listed(REVIEW_ADDRESS);
+  notAccepted();
+  await send(REVIEW_ADDRESS, 'ping');
+  await pause(3_500);
+  assert.deepEqual([typedLetters(), output()], [[], '']);
+  receipt('input_accepted');
+  screen('draft', 'screen-after');
+  await until(() => output().includes('gave no proof (the prompt box is not empty)'), 'report of the missing proof');
+  assert.deepEqual(typedLetters(), ['ping']);
+  show();
+  await until(() => readdirSync(state).length === 0, 'end of the session');
+  screen('idle');
+  show({ pid: 7, conversation: REVIEW });
+  await until(() => typedLetters().length === 2, 'mail in the resumed session');
+  assert.deepEqual(typedLetters(), ['ping', 'ping']);
 }));

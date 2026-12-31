@@ -32,6 +32,7 @@ const unreadable = new Set<string>()
 
 const backoff = (failures: number): number => Math.min(MAX_BACKOFF_MS, 1_000 * 2 ** (failures - 1))
 const listenerOf = ({ agent, key }: AgentProcess): string => createHash('sha256').update(`${agent} ${key}`).digest('hex').slice(0, 32)
+const idsOf = (text = ''): string[] => text.split(' ').filter(Boolean)
 
 function report(error: unknown): void {
   const { message, cause } = error as Error
@@ -42,8 +43,7 @@ function load(): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   for (const listener of readdirSync(dir).filter(name => !name.startsWith('.'))) {
     const { SESSION: session = '', NAME: name = '', ENTERED, PENDING } = parseSettings(readFileSync(join(dir, listener), 'utf8'))
-    const [entered = [], pending = []] = [ENTERED, PENDING].map(ids => ids?.split(' ').filter(Boolean))
-    mailboxes.set(listener, { listener, session, name, entered, pending })
+    mailboxes.set(listener, { listener, session, name, entered: idsOf(ENTERED), pending: idsOf(PENDING) })
   }
 }
 
