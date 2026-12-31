@@ -106,20 +106,26 @@ async function scan(): Promise<void> {
   }
 }
 
-async function close({ listener, session, entered }: Mailbox): Promise<void> {
-  await callHub('leave', { listener, session, entered })
+async function close({ listener, session, name, entered }: Mailbox): Promise<void> {
+  // First, because a poll after the leave puts the session online again.
   mailboxes.delete(listener)
+  try {
+    await callHub('leave', { listener, session, entered })
+  } catch (error) {
+    mailboxes.set(listener, { listener, session, name, entered })
+    throw error
+  }
   rmSync(join(dir, listener), { force: true })
 }
 
 async function serve(mailbox: Mailbox): Promise<void> {
   let failures = 0
-  while (mailboxes.has(mailbox.listener)) {
+  while (mailboxes.get(mailbox.listener) === mailbox) {
     try {
       const { listener, session, name, entered, process } = mailbox
       const body = { listener, session, name, terminal: process?.terminal, agent: process?.agent, entered }
       const { mail } = await callHub<{ mail: Mail[] }>('poll', body, POLL_TIMEOUT_MS)
-      if (!mailboxes.has(listener)) {
+      if (mailboxes.get(listener) !== mailbox) {
         return
       }
       if (entered.length > 0) {
