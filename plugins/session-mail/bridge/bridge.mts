@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { type Mail, SHELL_ANSWER, frameMail, parseSettings } from '../hooks/mail.ts'
 import { findAntigravity } from './antigravity.mts'
 import { findCodex } from './codex.mts'
+import { UnprovedError } from './orca.mts'
 import { type OpenFiles, readOpenFiles } from './shared.mts'
 
 const SCAN_MS = 3_000
@@ -19,12 +20,13 @@ const MAX_BACKOFF_MS = 30_000
 // An interactive agent in a terminal. Its conversation is absent while it cannot take mail.
 export type AgentProcess = { agent: string; key: string; terminal?: string; conversation?: Conversation }
 
-// `deliver` answers false when it left the text out, because a person's draft or a menu is in the way.
-type Conversation = { id: string; name: string; deliver: (text: string) => Promise<boolean> }
+// `deliver` answers false when it left the text out, because a person's draft or a menu is in the way. After an
+// UnprovedError, it gets the same text again as a repeat.
+type Conversation = { id: string; name: string; deliver: (text: string, isRepeat: boolean) => Promise<boolean> }
 
 type Saved = { session: string; name: string; entered: string[] }
 
-type Mailbox = Saved & { listener: string; process?: AgentProcess }
+type Mailbox = Saved & { listener: string; process?: AgentProcess; unproved?: readonly Mail[] }
 
 const PROGRAMS = ['codex', 'agy']
 const FINDERS: readonly ((open: readonly OpenFiles[]) => Promise<AgentProcess[]>)[] = [findCodex, findAntigravity]
@@ -141,10 +143,20 @@ async function serve(mailbox: Mailbox): Promise<void> {
 async function enter(mailbox: Mailbox, mail: readonly Mail[]): Promise<boolean> {
   // The last scan can be older than a /new in that terminal.
   const conversation = (await findProcesses()).get(mailbox.listener)?.conversation
-  if (!(await conversation?.deliver(frameMail(mail, SHELL_ANSWER)))) {
-    return false
+  // Mail that came later waits, because it would change the text of the repeat.
+  const batch = mailbox.unproved ?? mail
+  try {
+    if (!(await conversation?.deliver(frameMail(batch, SHELL_ANSWER), mailbox.unproved !== undefined))) {
+      return false
+    }
+  } catch (error) {
+    if (error instanceof UnprovedError) {
+      mailbox.unproved = batch
+    }
+    throw error
   }
-  save(mailbox, { entered: mail.map(({ id }) => id) })
+  mailbox.unproved = undefined
+  save(mailbox, { entered: batch.map(({ id }) => id) })
 
   return true
 }

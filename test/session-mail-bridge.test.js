@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { isPromptEmpty } from '../plugins/session-mail/bridge/antigravity.mts';
+import { isPromptEmpty } from '../plugins/session-mail/bridge/orca.mts';
 import { createHub, machineStore } from '../plugins/session-mail/hub/hub.mjs';
 
 const BRIDGE = fileURLToPath(new URL('../plugins/session-mail/bridge/bridge.mts', import.meta.url));
@@ -22,11 +22,15 @@ const REVIEW = 'f3f976f7-1fbb-4a8b-8068-493b16153113';
 const REVIEW_ADDRESS = 'laptop/Review the parser [f3f976f7]';
 
 const RULE = '─'.repeat(60);
-// The end of the screen of Antigravity 1.6.7, by what the session does.
+const CODEX_BUSY = '• Working (5s • esc to interrupt) · 1 background terminal running';
+const CODEX_MODEL = '  GPT-6.2 Astra low · /work/orders · Fix login';
+// The end of the screen of Antigravity 1.6.7 and Codex 0.180.0, by what the session does.
 const FREE = {
   idle: [RULE, '>', RULE, '? for shortcuts            auto · Gemini'],
   hint: [RULE, '> Plan mode: research & plan only (shift+tab to cycle)', RULE, '? for shortcuts            plan · Gemini'],
   busy: ['⣽ Generating...', RULE, '>', RULE, 'esc to cancel            auto · Gemini'],
+  codex: ['› Ask Codex to do anything', CODEX_MODEL, '  ← for agents · ? for shortcuts            f2 to view'],
+  codexBusy: [CODEX_BUSY, '› Ask Codex to do anything', CODEX_MODEL, '  ← for agents · ? for shortcuts            f2 to view'],
   queued: ['▸ Earlier message (alt+m to send immediately)', RULE, '>', RULE, '  press ↑ to edit queued messages            auto · Gemini'],
 };
 const HELD = {
@@ -36,6 +40,11 @@ const HELD = {
   shellMode: [RULE, '! Plan mode: research & plan only (shift+tab to cycle)', RULE, ' activated bash mode · esc to cancel       auto · Gemini'],
   commands: [RULE, '> /', RULE, '> /add-dir   Add a directory', 'esc to cancel            auto · Gemini'],
   approval: [RULE, 'Run this command?', '> 1. Yes, run command', '  4. No, cancel', 'esc to cancel            auto · Gemini'],
+  codexDraft: [CODEX_BUSY, '› half a sent', CODEX_MODEL, '  tab to queue message'],
+  codexShellMode: [CODEX_BUSY, '!', CODEX_MODEL, '  tab to queue message            Shell mode'],
+  codexCommands: ['  /model   choose model and reasoning effort', '› /', CODEX_MODEL],
+  codexSideChat: [CODEX_BUSY, '› Ask a follow-up question', CODEX_MODEL, '  ← for agents · Side from main thread · ⌃/ to switch'],
+  codexApproval: ['› 1. Yes, proceed (y)', '  3. No, and tell Codex what to do differently (esc)', '  Press enter to confirm or esc to cancel'],
   shell: [RULE, '>', RULE, '[1]  + 36198 suspended  agy', '➜  orders git:(main)'],
   unreadable: [],
 };
@@ -75,7 +84,7 @@ async function withBridge(run) {
   script(join(bin, 'orca'), `
 [ ! -e '${dir}/orca-down' ] || { echo 'Orca is not running'; exit 1; }
 [ "$2" = send ] || exec cat '${dir}/screen'
-[ ! -e '${dir}/menu' ] || { echo '{"ok":false,"error":{"code":"agent_prompt_blocked"}}'; exit 1; }
+[ ! -e '${dir}/menu' ] || { echo '{"ok":false,"error":{"code":"agent_prompt_blocked","data":{"effectsApplied":false}}}'; exit 1; }
 for request; do :; done
 [ -e "${dir}/request-$request" ] || printf '%s\\0' "$4" "$9" >> '${dir}/typed'
 touch "${dir}/request-$request"
@@ -276,6 +285,52 @@ test('a session that ended leaves the list, and gets its mail when it is resumed
   show({ pid: 7, threads: [LOGIN] });
   await until(() => letters().length > 0, 'mail');
   assert.deepEqual(letters(), [[LOGIN, 'for later']]);
+}));
+
+test('mail joins the turn of a busy Codex session, and goes to its queue when typing is not safe', () => withBridge(async ({ dir, show, know, send, screen, receipt, listed, letters, typedLetters }) => {
+  know(row(LOGIN));
+  show({ pid: 1, threads: [LOGIN] });
+  await listed(LOGIN_ADDRESS);
+  const arrives = async (text, found) => {
+    await send(LOGIN_ADDRESS, text);
+    await until(() => found().flat().includes(text), text);
+  };
+  receipt('input_accepted');
+  screen('codexBusy');
+  await arrives('busy', typedLetters);
+  screen('codex');
+  await arrives('idle', letters);
+  screen('codexDraft');
+  await arrives('draft', letters);
+  // Orca can see a menu that opened after the look at the screen.
+  screen('codexBusy');
+  writeFileSync(join(dir, 'menu'), '');
+  await arrives('menu', letters);
+  writeFileSync(join(dir, 'orca-down'), '');
+  await arrives('no Orca', letters);
+  rmSync(join(dir, 'orca-down'));
+  rmSync(join(dir, 'menu'));
+  show({ pid: 1, threads: [LOGIN], terminal: 'B=c' });
+  await arrives('no terminal', letters);
+  assert.deepEqual(typedLetters(), ['busy']);
+  assert.equal(letters().length, 5);
+}));
+
+test('text that Orca may have typed does not go to the queue of Codex too', () => withBridge(async ({ show, know, send, screen, receipt, listed, letters, typedLetters, output }) => {
+  know(row(LOGIN));
+  show({ pid: 1, threads: [LOGIN] });
+  await listed(LOGIN_ADDRESS);
+  receipt('input_accepted');
+  screen('codexBusy');
+  screen('codexDraft', 'screen-after');
+  await send(LOGIN_ADDRESS, 'one');
+  await until(() => output().includes('orca terminal send gave no proof'), 'report of the missing proof');
+  await send(LOGIN_ADDRESS, 'two');
+  await pause(4_000);
+  assert.deepEqual([typedLetters(), letters()], [['one'], []]);
+  screen('codex');
+  await until(() => letters().length > 0, 'next mail');
+  assert.deepEqual([typedLetters(), letters()], [['one'], [[LOGIN, 'two']]]);
 }));
 
 test('an Antigravity session gets mail, answers, and gets the answer to that', () => withBridge(async ({ show, knowConversation, send, poll, listed, typed, typedLetters, shell }) => {

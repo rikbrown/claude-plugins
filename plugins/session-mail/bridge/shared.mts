@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 
 export const run = promisify(execFile)
@@ -9,7 +9,10 @@ const MAX_OUTPUT = 64 * 1024 * 1024
 
 export type OpenFiles = { pid: string; program: string; files: string[] }
 
-export type Running = { start: string; isForeground: boolean; terminal?: string; variable: (name: string) => string | undefined }
+// A terminal of Orca, with the command line program of the Orca that runs it.
+export type Terminal = { program: string; handle: string }
+
+export type Running = { start: string; isForeground: boolean; terminal?: string; orca?: Terminal }
 
 export async function readOpenFiles(programs: readonly string[]): Promise<OpenFiles[]> {
   const names = programs.flatMap(program => ['-c', program])
@@ -47,8 +50,10 @@ export async function readTerminalProcesses(pids: string[]): Promise<Map<string,
       // The environment follows the arguments, so the last match is the variable.
       const variable = (name: string) => new RegExp(`.* ${name}=(.*?)(?= \\w+=|$)`).exec(rest)?.[1]
       const terminal = /^term_[\w-]+/.exec(variable('ORCA_TERMINAL_HANDLE') ?? '')?.[0]
+      const bin = variable('ORCA_CLI_BIN_DIR')
+      const orca = terminal && bin ? { program: join(bin, 'orca'), handle: terminal } : undefined
 
-      return tty.startsWith('?') ? [] : [[pid, { start, isForeground: state.includes('+'), terminal, variable }] as const]
+      return tty.startsWith('?') ? [] : [[pid, { start, isForeground: state.includes('+'), terminal, orca }] as const]
     }),
   )
 }

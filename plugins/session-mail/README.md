@@ -11,7 +11,8 @@ other machines, through a small hub that you run:
 - In an [Orca](https://orca.dev) terminal, a shell command that would send Orca mail to one of these sessions is
   refused, and Claude learns the address for `SendMessage`.
 - If the other machine is asleep, the hub keeps the message for 7 days and delivers it when that session is back.
-- With the [bridge](#codex-cli-sessions), the same works for your Codex CLI sessions, on this machine and on the others.
+- With the [bridge](#codex-and-antigravity-sessions), the same works for your Codex CLI and Antigravity CLI sessions, on
+  this machine and on the others.
 
 It does not need Remote Control, so it also works with `ANTHROPIC_BASE_URL` set to a proxy.
 
@@ -120,7 +121,7 @@ sessions on a machine have the same name, and it still works after a session is 
 ### Sessions in Orca
 
 Orca has its own mail between terminals, and its mail can reach an agent session late. Each session tells the hub its
-`ORCA_TERMINAL_HANDLE`, and the bridge does that for a Codex session. The mod then refuses
+`ORCA_TERMINAL_HANDLE`, and the bridge does that for the sessions that it serves. The mod then refuses
 `orca orchestration send --to term_…` and `orca orchestration reply --id …` when the receiver's terminal has one of these
 sessions online, and names the address for `SendMessage`. For a reply, it finds the receiver in
 `orca orchestration inbox`, which marks no mail as read.
@@ -139,22 +140,40 @@ This mail still goes through Orca:
 A dispatched worker that names its coordinator's terminal in `--to`, with no flag of the task, is refused too, because
 the command does not show the task. Orca's own instructions leave `--to` out.
 
-### Codex CLI sessions
+### Codex and Antigravity sessions
 
-The bridge is one process on each machine where you use the [Codex CLI](https://github.com/openai/codex). It gives each
-interactive Codex session an address, so `ListAgents` shows it, also on its own machine:
+The bridge is one process on each machine where you use the [Codex CLI](https://github.com/openai/codex) or the
+[Antigravity CLI](https://antigravity.google) (`agy`). It gives each interactive session of them an address, so
+`ListAgents` shows it, also on its own machine:
 
 ```
 laptop/Review the parser [ddd854e3]  ·  codex
+laptop/orders [f3f976f7]  ·  antigravity
 ```
 
-Mail enters an idle session as a new turn after about 10 seconds, and a busy one when its turn ends. A draft in the
-composer stays there. The mail tells Codex to answer with `session-mail send`, and inside a Codex session that command
-sends in the name of the session, so the receiver can answer too.
+| Session | Idle | Busy | A draft in the prompt box, or an open menu |
+| --- | --- | --- | --- |
+| Codex in an Orca terminal | a new turn, after about 10 seconds | joins the turn, after about 10 seconds | enters as in Codex elsewhere |
+| Codex elsewhere | a new turn, after about 10 seconds | enters when the turn ends | makes no difference, and the draft stays |
+| Antigravity in an Orca terminal | a new turn, after about 1 second | enters when the turn ends | waits until the box is empty |
 
-The bridge needs no hook in Codex, and nothing changes in `~/.codex`: Codex holds a lock file open for each thread, and
-the bridge finds the sessions there. It needs the hub and the token from above, Node.js 22.18 or later, `lsof`, and the
-`session-mail` command on the `PATH` of Codex. Tested with Codex 0.180.0 on macOS.
+An Antigravity session outside Orca gets no address.
+
+The mail tells the agent to answer with `session-mail send`. Inside a session that the bridge serves, that command sends in
+the name of the session, so the receiver can answer too.
+
+The bridge needs no hook in Codex or Antigravity: both hold a lock file open for each conversation, and the bridge finds
+the sessions there. It delivers with `codex queue`, or types the mail with `orca terminal send`. Before it types, it reads
+the screen, and it types only into an empty prompt box. It needs the hub and the token from above, Node.js 22.18 or later,
+`lsof`, and the `session-mail` command on the `PATH` of the agents. Tested with Codex 0.180.0, Antigravity 1.6.7 and
+Orca 1.4.323 on macOS.
+
+Antigravity asks you before it sends an answer, because its sandbox has no network. To allow that command, add this to
+`~/.gemini/antigravity-cli/settings.json`:
+
+```json
+{ "permissions": { "allow": ["command(session-mail send)"] } }
+```
 
 It comes with the marketplace of the plugin. On macOS, save this as `~/Library/LaunchAgents/session-mail-bridge.plist`,
 with full paths:
@@ -208,8 +227,8 @@ session-mail send "laptop/Fix the login bug" --from gemini-review "The review is
 git diff --stat | session-mail send "laptop/Fix the login bug"
 ```
 
-Such a sender has no session, so the message says that nobody can reply to it. A Codex session that the bridge serves is
-the exception: there the command sends the name of the session, and leaves out `--from`.
+Such a sender has no session, so the message says that nobody can reply to it. A session that the bridge serves is the
+exception: there the command sends the name of the session, and leaves out `--from`.
 
 ## What the receiver sees
 
@@ -225,7 +244,7 @@ so treat a token like a password.
 | Hub: `~/.session-mail-hub/machines.json` | Machine names, with a SHA-256 hash of each token |
 | Hub: `~/.session-mail-hub/state.json` | Known sessions and the mail that waits, as plain text |
 | Each machine: `~/.config/session-mail/env` | The hub's URL and this machine's token |
-| Each machine: `~/.config/session-mail/bridge/` | The Codex sessions that the bridge serves, with the IDs of mail that just entered |
+| Each machine: `~/.config/session-mail/bridge/` | The sessions that the bridge serves, with the IDs of mail that just entered |
 
 The hub writes its files so that only your user can read them. It deletes a message when the receiver reports that the
 message entered its conversation. `SESSION_MAIL_HUB_DIR` and `SESSION_MAIL_CONFIG` change the two locations.
@@ -254,16 +273,30 @@ message entered its conversation. `SESSION_MAIL_HUB_DIR` and `SESSION_MAIL_CONFI
   machine name. The hub gets each address that starts with the name of one of its machines, and nothing else.
 - `notify_when_idle` is not supported for a session on another machine.
 
+For the sessions that the bridge serves:
+
+- A session is on the list from its first turn. After `/new` in Codex, mail waits for the first turn of the new thread.
+  After `/clear` in Antigravity, it enters the new conversation. The name on the list can be up to 50 seconds old.
+- If the bridge or the agent is killed in the moment between the delivery of a message and the note of it on disk, that
+  message can enter twice.
+- The text of the mail is an argument of `codex queue` or `orca terminal send`. So other users of the machine can see it
+  for a moment in the list of processes, and on Linux a prompt of more than 128 KB does not enter, and holds up the mail
+  after it.
+- Text that the bridge types is in the prompt box for a moment before Orca presses Enter: up to 9 seconds in a busy Codex
+  session, and less than a second in Antigravity. What you type in that moment is sent with the mail.
+- The bridge knows an empty prompt box by the last line of the screen. When an update of the agent changes that line, mail
+  for a busy Codex session enters when its turn ends, and mail for Antigravity waits.
+
 For Codex sessions:
 
-- A session is on the list from its first turn, because `codex queue` refuses a thread without one. After `/new`, mail
-  waits for the first turn of the new thread. The name on the list can be up to 50 seconds old.
-- After you interrupt a turn, Codex holds the mail until the next turn that you start has ended.
-- If the bridge or Codex is killed in the moment between the delivery of a message and the note of it on disk, that
-  message can enter twice.
+- After you interrupt a turn, Codex holds the mail in its queue until the next turn that you start has ended.
 - Only a TUI that runs its own threads gets an address. Orca starts Codex in that way. Elsewhere, use
   `codex --no-daemon`: without it, the threads run in the shared app server of Codex, and the bridge leaves them out. It
   also leaves out `codex exec`, subagents and side chats.
 - Codex can answer only if its sandbox lets a command use the network.
-- The bridge gives the text to `codex queue` as an argument. So other users of the machine can see it for a moment in the
-  list of processes, and on Linux a prompt of more than 128 KB does not enter, and holds up the mail after it.
+
+For Antigravity sessions:
+
+- Mail waits at the hub while Orca does not run, and while the session is suspended with Ctrl+Z.
+- Several messages that arrive during a turn enter together, as one prompt.
+- The bridge leaves out `agy -p`, subagents and conversations in the shared server of Antigravity.
