@@ -11,7 +11,7 @@ Usage:
   session-mail send <address> [--from <name>] [text]  send text, or standard input, to a session
 
 An address is <machine>/<session name>, as `session-mail list` prints it.
-In a Codex session that the bridge serves, the receiver can answer, and sees the name of that session.
+In a Codex or Antigravity session that the bridge serves, the receiver can answer, and sees the name of that session.
 EOF
   exit 2
 }
@@ -22,8 +22,11 @@ setting() {
 
 # The bridge keeps one file for each session of another agent. It is named after the listener of that session.
 bridged() {
-  [[ -n "${CODEX_THREAD_ID:-}" ]] || return 0
-  grep -lsx "SESSION=${CODEX_THREAD_ID##*-}" "$(dirname "$config")"/bridge/* | head -n 1 || true
+  local session="${CODEX_THREAD_ID:-}"
+  session="${session##*-}"
+  session="${session:-${ANTIGRAVITY_CONVERSATION_ID:-}}"
+  [[ -n "$session" ]] || return 0
+  grep -lsx "SESSION=$session" "$(dirname "$config")"/bridge/* | head -n 1 || true
 }
 
 # The token goes to curl on a file descriptor, because other users can read a process's arguments.

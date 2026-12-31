@@ -6,7 +6,9 @@ import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { type Mail, SHELL_ANSWER, frameMail, parseSettings } from '../hooks/mail.ts'
-import { findCodex } from './codex.mts'
+import { readAntigravity } from './antigravity.mts'
+import { readCodex } from './codex.mts'
+import { type AgentProcess, readOpenFiles, readTerminalProcesses } from './shared.mts'
 
 const SCAN_MS = 3_000
 const RETRY_MS = 3_000
@@ -14,24 +16,23 @@ const POLL_TIMEOUT_MS = 65_000
 const CALL_TIMEOUT_MS = 15_000
 const MAX_BACKOFF_MS = 30_000
 
-// An interactive agent in a terminal. Its conversation is absent while it cannot take mail.
-export type AgentProcess = { agent: string; key: string; terminal?: string; conversation?: Conversation }
+// The IDs of mail that entered, and of mail that a terminal may have without a proof.
+type Saved = { session: string; name: string; entered: string[]; pending: string[] }
 
-type Conversation = { id: string; name: string; deliver: (text: string) => Promise<void> }
+type Mailbox = Saved & { listener: string; process?: AgentProcess; isEntering?: boolean }
 
-type Saved = { session: string; name: string; entered: string[] }
-
-type Mailbox = Saved & { listener: string; process?: AgentProcess }
-
-const FINDERS: readonly (() => Promise<AgentProcess[]>)[] = [findCodex]
+const PROGRAMS = ['codex', 'agy']
+const READERS = { codex: readCodex, antigravity: readAntigravity }
 
 const config = process.env.SESSION_MAIL_CONFIG ?? join(homedir(), '.config/session-mail/env')
 // One file for each mailbox, with the listener as its name. bin/session-mail reads them too.
 const dir = join(dirname(config), 'bridge')
 const mailboxes = new Map<string, Mailbox>()
+const unreadable = new Set<string>()
 
 const backoff = (failures: number): number => Math.min(MAX_BACKOFF_MS, 1_000 * 2 ** (failures - 1))
 const listenerOf = ({ agent, key }: AgentProcess): string => createHash('sha256').update(`${agent} ${key}`).digest('hex').slice(0, 32)
+const idsOf = (text = ''): string[] => text.split(' ').filter(Boolean)
 
 function report(error: unknown): void {
   const { message, cause } = error as Error
@@ -41,15 +42,16 @@ function report(error: unknown): void {
 function load(): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   for (const listener of readdirSync(dir).filter(name => !name.startsWith('.'))) {
-    const { SESSION: session = '', NAME: name = '', ENTERED: entered = '' } = parseSettings(readFileSync(join(dir, listener), 'utf8'))
-    mailboxes.set(listener, { listener, session, name, entered: entered.split(' ').filter(Boolean) })
+    const { SESSION: session = '', NAME: name = '', ENTERED, PENDING } = parseSettings(readFileSync(join(dir, listener), 'utf8'))
+    mailboxes.set(listener, { listener, session, name, entered: idsOf(ENTERED), pending: idsOf(PENDING) })
   }
 }
 
 function save(mailbox: Mailbox, change: Partial<Saved>): void {
-  const { listener, session, name, entered } = Object.assign(mailbox, change)
+  const { listener, session, name, entered, pending } = Object.assign(mailbox, change)
   const draft = join(dir, `.${listener}`)
-  writeFileSync(draft, `SESSION=${session}\nNAME=${name}\nENTERED=${entered.join(' ')}\n`, { mode: 0o600, flush: true })
+  const text = `SESSION=${session}\nNAME=${name}\nENTERED=${entered.join(' ')}\nPENDING=${pending.join(' ')}\n`
+  writeFileSync(draft, text, { mode: 0o600, flush: true })
   renameSync(draft, join(dir, listener))
 }
 
@@ -69,16 +71,39 @@ async function callHub<T>(route: string, body: object, timeoutMs = CALL_TIMEOUT_
 }
 
 async function findProcesses(): Promise<Map<string, AgentProcess>> {
-  const found = await Promise.all(FINDERS.map(find => find()))
+  const open = await readOpenFiles(PROGRAMS)
+  const running = open.length > 0 ? await readTerminalProcesses(open.map(({ pid }) => pid)) : undefined
+  const found = new Map<string, AgentProcess>()
+  for (const holder of open) {
+    const known = running?.get(holder.pid)
+    if (!known) {
+      continue
+    }
+    for (const [agent, read] of Object.entries(READERS)) {
+      const process: AgentProcess = { agent, key: `${holder.pid} ${known.start}`, terminal: known.terminal }
+      const listener = listenerOf(process)
+      found.set(listener, process)
+      // A database that cannot be read holds up the mail of its own session only.
+      try {
+        process.conversation = read(holder, known)
+        unreadable.delete(listener)
+      } catch (cause) {
+        if (!unreadable.has(listener)) {
+          report(new Error(`cannot read a session of ${agent}`, { cause }))
+        }
+        unreadable.add(listener)
+      }
+    }
+  }
 
-  return new Map(found.flat().map(process => [listenerOf(process), process]))
+  return found
 }
 
 async function scan(): Promise<void> {
   const found = await findProcesses()
   for (const [listener, process] of found) {
     const { conversation } = process
-    const mailbox = mailboxes.get(listener) ?? (conversation && { listener, session: '', name: '', entered: [] })
+    const mailbox = mailboxes.get(listener) ?? (conversation && { listener, session: '', name: '', entered: [], pending: [] })
     if (!mailbox) {
       continue
     }
@@ -93,26 +118,33 @@ async function scan(): Promise<void> {
     }
   }
   for (const mailbox of mailboxes.values()) {
-    if (!found.has(mailbox.listener)) {
+    // The next scan closes a mailbox whose mail enters now, so that the hub hears about that mail.
+    if (!found.has(mailbox.listener) && !mailbox.isEntering) {
       await close(mailbox)
     }
   }
 }
 
-async function close({ listener, session, entered }: Mailbox): Promise<void> {
-  await callHub('leave', { listener, session, entered })
+async function close({ listener, session, name, entered, pending }: Mailbox): Promise<void> {
+  // First, because a poll after the leave puts the session online again.
   mailboxes.delete(listener)
+  try {
+    await callHub('leave', { listener, session, entered })
+  } catch (error) {
+    mailboxes.set(listener, { listener, session, name, entered, pending })
+    throw error
+  }
   rmSync(join(dir, listener), { force: true })
 }
 
 async function serve(mailbox: Mailbox): Promise<void> {
   let failures = 0
-  while (mailboxes.has(mailbox.listener)) {
+  while (mailboxes.get(mailbox.listener) === mailbox) {
     try {
       const { listener, session, name, entered, process } = mailbox
       const body = { listener, session, name, terminal: process?.terminal, agent: process?.agent, entered }
       const { mail } = await callHub<{ mail: Mail[] }>('poll', body, POLL_TIMEOUT_MS)
-      if (!mailboxes.has(listener)) {
+      if (mailboxes.get(listener) !== mailbox) {
         return
       }
       if (entered.length > 0) {
@@ -134,15 +166,26 @@ async function serve(mailbox: Mailbox): Promise<void> {
 }
 
 async function enter(mailbox: Mailbox, mail: readonly Mail[]): Promise<boolean> {
-  // The last scan can be older than a /new in that terminal.
-  const conversation = (await findProcesses()).get(mailbox.listener)?.conversation
-  if (!conversation) {
-    return false
-  }
-  await conversation.deliver(frameMail(mail, SHELL_ANSWER))
-  save(mailbox, { entered: mail.map(({ id }) => id) })
+  // Mail that came later waits, because it would change the text of the repeat.
+  const repeat = mail.filter(({ id }) => mailbox.pending.includes(id))
+  const batch = repeat.length > 0 ? repeat : mail
+  const ids = batch.map(({ id }) => id)
+  // A terminal takes control characters as keys.
+  const text = frameMail(batch, SHELL_ANSWER).replace(/[\0-\x08\x0b-\x1f\x7f-\x9f]/g, '')
+  mailbox.isEntering = true
+  try {
+    // The last scan can be older than a /new in that terminal.
+    const conversation = (await findProcesses()).get(mailbox.listener)?.conversation
+    const setPending = (isPending: boolean): void => save(mailbox, { pending: isPending ? ids : [] })
+    if (!(await conversation?.deliver(text, { isRepeat: repeat.length > 0, setPending }))) {
+      return false
+    }
+    save(mailbox, { entered: ids, pending: [] })
 
-  return true
+    return true
+  } finally {
+    mailbox.isEntering = false
+  }
 }
 
 load()
