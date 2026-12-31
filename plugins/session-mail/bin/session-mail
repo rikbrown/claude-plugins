@@ -11,12 +11,19 @@ Usage:
   session-mail send <address> [--from <name>] [text]  send text, or standard input, to a session
 
 An address is <machine>/<session name>, as `session-mail list` prints it.
+In a Codex session that the bridge serves, the receiver can answer, and sees the name of that session.
 EOF
   exit 2
 }
 
 setting() {
-  sed -n "s/^$1=//p" "$config" | tail -n 1
+  sed -n "s/^$1=//p" "${2:-$config}" | tail -n 1
+}
+
+# The bridge keeps one file for each session of another agent. It is named after the listener of that session.
+bridged() {
+  [[ -n "${CODEX_THREAD_ID:-}" ]] || return 0
+  grep -lsx "SESSION=${CODEX_THREAD_ID##*-}" "$(dirname "$config")"/bridge/* | head -n 1 || true
 }
 
 # The token goes to curl on a file descriptor, because other users can read a process's arguments.
@@ -83,12 +90,21 @@ case "${1:-}" in
       shift 2
     fi
     load
+    session=''
+    listener=''
+    mailbox="$(bridged)"
+    if [[ -n "$mailbox" ]]; then
+      session="$(setting SESSION "$mailbox")"
+      listener="$(basename "$mailbox")"
+      from="$(setting NAME "$mailbox")"
+    fi
     if (($# > 0)); then
       body="$*"
     else
       body="$(cat)"
     fi
-    printf '%s' "$body" | request --data-urlencode "to=$to" --data-urlencode "from=$from" --data-urlencode 'text@-' "$hub/v1/send"
+    printf '%s' "$body" | request --data-urlencode "to=$to" --data-urlencode "from=$from" --data-urlencode "session=$session" \
+      --data-urlencode "listener=$listener" --data-urlencode 'text@-' "$hub/v1/send"
     ;;
   *) usage ;;
 esac

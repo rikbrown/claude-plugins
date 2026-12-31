@@ -20,6 +20,7 @@ const MACHINE = /^[a-z0-9][a-z0-9-]{0,62}$/
 const sha256 = text => createHash('sha256').update(text).digest('hex')
 const isId = value => typeof value === 'string' && /^[0-9a-f-]{8,64}$/i.test(value)
 const isTerminal = value => typeof value === 'string' && /^term_[\w-]{1,100}$/.test(value)
+const isAgent = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,30}$/.test(value)
 const setOf = value => new Set(Array.isArray(value) ? value : [])
 // Names stand in the frame of a message and in lists, so they have no line break, quote or tag.
 const clean = text => (typeof text === 'string' ? text : '').replace(/[\s\p{C}<>"]+/gu, ' ').trim()
@@ -90,7 +91,7 @@ export function createHub({ dir, holdMs = HOLD_MS, now = Date.now }) {
   const isOnline = session => isRecent(session) && !session.isCut
   const keyOf = (machine, listener) => `${machine}:${listener}`
 
-  // A listener is one Claude Code process, and it has one mailbox. After /clear it goes on under a new session ID.
+  // A listener is one process of an agent, and it has one mailbox. After /clear it goes on under a new session ID.
   // A process that resumes a session takes over the mail of the process that had it before, once that one is gone. A cut
   // connection alone does not show that: a live process is back within seconds.
   function register({ machine, listener, ...known }) {
@@ -190,8 +191,8 @@ export function createHub({ dir, holdMs = HOLD_MS, now = Date.now }) {
     return { status: 200, to: addressOf(session), isOnline: isOnline(session) }
   }
 
-  function poll({ machine, id, listener, name, terminal, entered, holding, res, answer }) {
-    const { session, isChanged } = register({ machine, listener, id, name, terminal })
+  function poll({ machine, id, listener, name, terminal, agent, entered, holding, res, answer }) {
+    const { session, isChanged } = register({ machine, listener, id, name, terminal, agent })
     if (drop(session, entered) || isChanged) {
       save()
     }
@@ -246,6 +247,7 @@ export function createHub({ dir, holdMs = HOLD_MS, now = Date.now }) {
         address: addressOf(session),
         machine: session.machine,
         name: session.name,
+        agent: session.agent,
         isOnline: isOnline(session),
         lastSeenAt: session.lastSeenAt,
       }))
@@ -282,13 +284,14 @@ export function createHub({ dir, holdMs = HOLD_MS, now = Date.now }) {
       return answer(status, sent, sent.reason ?? `sent to ${sent.to}${sent.isOnline ? '' : ', which is away'}`)
     }
     if (route === 'POST /v1/poll' || route === 'POST /v1/leave') {
-      const { session: id, listener, name, terminal, entered, holding } = parseObject(await readBody(req))
+      const { session: id, listener, name, terminal, agent, entered, holding } = parseObject(await readBody(req))
       if (!isId(id) || !isId(listener)) {
         return answer(400, { code: 'bad-session', reason: 'No valid session and listener ID.' })
       }
       if (route === 'POST /v1/poll') {
         return poll({
           machine, id, listener, name: nameOf(name), terminal: isTerminal(terminal) ? terminal : undefined,
+          agent: isAgent(agent) ? agent : undefined,
           entered: setOf(entered), holding: setOf(holding), res, answer,
         })
       }

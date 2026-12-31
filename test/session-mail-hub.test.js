@@ -222,6 +222,17 @@ test('a terminal finds the one online session in it', () => withHub(async ({ cal
   assert.equal((await call('nobody', 'terminals/term_1')).status, 401);
 }));
 
+test('the list names the agent of a session, and a client that sends none still works', () => withHub(async ({ call, poll, send, restart }) => {
+  await poll('laptop', BOB, 'bob', { agent: 'codex' });
+  await poll('laptop', ALICE, 'alice');
+  await poll('laptop', CAROL, 'carol', { agent: '<b>' });
+  await send('laptop', 'laptop/alice', 'x', { session: BOB, listener: BOB, from: 'bob' });
+  await restart();
+  await poll('laptop', ALICE, 'alice');
+  const { sessions } = await call('desk', 'sessions');
+  assert.deepEqual(sessions.map(({ name, agent }) => [name, agent]), [['alice', undefined], ['bob', 'codex'], ['carol', undefined]]);
+}));
+
 test('a malformed request is refused, and does not disturb the others', () => withHub(async ({ call, poll, names }) => {
   await poll('laptop', BOB, 'bob');
   for (const body of ['', '{', 'null', '[]', JSON.stringify({ session: 12345678, listener: 12345678 }), JSON.stringify({ session: BOB })]) {

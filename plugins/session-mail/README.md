@@ -11,6 +11,7 @@ other machines, through a small hub that you run:
 - In an [Orca](https://orca.dev) terminal, a shell command that would send Orca mail to one of these sessions is
   refused, and Claude learns the address for `SendMessage`.
 - If the other machine is asleep, the hub keeps the message for 7 days and delivers it when that session is back.
+- With the [bridge](#codex-cli-sessions), the same works for your Codex CLI sessions, on this machine and on the others.
 
 It does not need Remote Control, so it also works with `ANTHROPIC_BASE_URL` set to a proxy.
 
@@ -113,15 +114,16 @@ chmod +x ~/.local/bin/session-mail
 Ask Claude in plain words: "tell the session on my laptop that the migration is done". Claude finds the address with
 `ListAgents`.
 
-An address is `<machine>/<session name>`. The part in brackets is the start of the session ID. It is needed only when two
+An address is `<machine>/<session name>`. The part in brackets comes from the session ID. It is needed only when two
 sessions on a machine have the same name, and it still works after a session is renamed.
 
 ### Sessions in Orca
 
-Orca has its own mail between terminals, and its mail can reach a Claude Code session late. Each session tells the hub
-its `ORCA_TERMINAL_HANDLE`. The mod then refuses `orca orchestration send --to term_…` and
-`orca orchestration reply --id …` when the receiver's terminal has a Claude Code session online, and names the address
-for `SendMessage`. For a reply, it finds the receiver in `orca orchestration inbox`, which marks no mail as read.
+Orca has its own mail between terminals, and its mail can reach an agent session late. Each session tells the hub its
+`ORCA_TERMINAL_HANDLE`, and the bridge does that for a Codex session. The mod then refuses
+`orca orchestration send --to term_…` and `orca orchestration reply --id …` when the receiver's terminal has one of these
+sessions online, and names the address for `SendMessage`. For a reply, it finds the receiver in
+`orca orchestration inbox`, which marks no mail as read.
 
 This mail still goes through Orca:
 
@@ -137,9 +139,68 @@ This mail still goes through Orca:
 A dispatched worker that names its coordinator's terminal in `--to`, with no flag of the task, is refused too, because
 the command does not show the task. Orca's own instructions leave `--to` out.
 
+### Codex CLI sessions
+
+The bridge is one process on each machine where you use the [Codex CLI](https://github.com/openai/codex). It gives each
+interactive Codex session an address, so `ListAgents` shows it, also on its own machine:
+
+```
+laptop/Review the parser [ddd854e3]  ·  codex
+```
+
+Mail enters an idle session as a new turn after about 10 seconds, and a busy one when its turn ends. A draft in the
+composer stays there. The mail tells Codex to answer with `session-mail send`, and inside a Codex session that command
+sends in the name of the session, so the receiver can answer too.
+
+The bridge needs no hook in Codex, and nothing changes in `~/.codex`: Codex holds a lock file open for each thread, and
+the bridge finds the sessions there. It needs the hub and the token from above, Node.js 22.18 or later, `lsof`, and the
+`session-mail` command on the `PATH` of Codex. Tested with Codex 0.180.0 on macOS.
+
+It comes with the marketplace of the plugin. On macOS, save this as `~/Library/LaunchAgents/session-mail-bridge.plist`,
+with full paths:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>session-mail-bridge</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/Users/you/.claude/plugins/marketplaces/rikclaude/plugins/session-mail/bridge/bridge.mts</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/Users/you/.config/session-mail/bridge.log</string>
+</dict>
+</plist>
+```
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/session-mail-bridge.plist
+launchctl kickstart -k gui/$(id -u)/session-mail-bridge    # after an update of the plugin
+```
+
+On Linux, save this as `~/.config/systemd/user/session-mail-bridge.service`, then run
+`systemctl --user enable --now session-mail-bridge` and `loginctl enable-linger`:
+
+```ini
+[Service]
+ExecStart=/usr/bin/node %h/.claude/plugins/marketplaces/rikclaude/plugins/session-mail/bridge/bridge.mts
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+Run one bridge on a machine. Two of them deliver each message twice.
+
 ### Other agents and scripts
 
-The `session-mail` command (in `~/.local/bin`, which has to be on your `PATH`) sends to a session from any shell, so an agent that is not Claude Code can report to one:
+The `session-mail` command (in `~/.local/bin`, which has to be on your `PATH`) sends to a session from any shell, so any
+other agent can report to one:
 
 ```bash
 session-mail list
@@ -147,7 +208,8 @@ session-mail send "laptop/Fix the login bug" --from gemini-review "The review is
 git diff --stat | session-mail send "laptop/Fix the login bug"
 ```
 
-Such a sender has no session, so the message says that nobody can reply to it.
+Such a sender has no session, so the message says that nobody can reply to it. A Codex session that the bridge serves is
+the exception: there the command sends the name of the session, and leaves out `--from`.
 
 ## What the receiver sees
 
@@ -163,6 +225,7 @@ so treat a token like a password.
 | Hub: `~/.session-mail-hub/machines.json` | Machine names, with a SHA-256 hash of each token |
 | Hub: `~/.session-mail-hub/state.json` | Known sessions and the mail that waits, as plain text |
 | Each machine: `~/.config/session-mail/env` | The hub's URL and this machine's token |
+| Each machine: `~/.config/session-mail/bridge/` | The Codex sessions that the bridge serves, with the IDs of mail that just entered |
 
 The hub writes its files so that only your user can read them. It deletes a message when the receiver reports that the
 message entered its conversation. `SESSION_MAIL_HUB_DIR` and `SESSION_MAIL_CONFIG` change the two locations.
@@ -190,3 +253,17 @@ message entered its conversation. `SESSION_MAIL_HUB_DIR` and `SESSION_MAIL_CONFI
 - A message to a session on the same machine uses Claude Code's own messaging, unless you give the full address with the
   machine name. The hub gets each address that starts with the name of one of its machines, and nothing else.
 - `notify_when_idle` is not supported for a session on another machine.
+
+For Codex sessions:
+
+- A session is on the list from its first turn, because `codex queue` refuses a thread without one. After `/new`, mail
+  waits for the first turn of the new thread. The name on the list can be up to 50 seconds old.
+- After you interrupt a turn, Codex holds the mail until the next turn that you start has ended.
+- If the bridge or Codex is killed in the moment between the delivery of a message and the note of it on disk, that
+  message can enter twice.
+- Only a TUI that runs its own threads gets an address. Orca starts Codex in that way. Elsewhere, use
+  `codex --no-daemon`: without it, the threads run in the shared app server of Codex, and the bridge leaves them out. It
+  also leaves out `codex exec`, subagents and side chats.
+- Codex can answer only if its sandbox lets a command use the network.
+- The bridge gives the text to `codex queue` as an argument. So other users of the machine can see it for a moment in the
+  list of processes, and on Linux a prompt of more than 128 KB does not enter, and holds up the mail after it.

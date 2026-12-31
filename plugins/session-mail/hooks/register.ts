@@ -223,7 +223,7 @@ async function refuseOrcaMail($: EngineInterface, script: string): Promise<strin
   })
 
   return targets.length > 0
-    ? `session-mail did not run this command: Orca mail can reach a Claude Code session late. Send the same text with SendMessage ${targets.join(', ')}.`
+    ? `session-mail did not run this command: Orca mail can reach an agent session late. Send the same text with SendMessage ${targets.join(', ')}.`
     : undefined
 }
 
@@ -319,7 +319,7 @@ export const register: Register = on => {
     }
     const answer = await readSessions($, hub)
     const rows = answer
-      ? listRows(answer.sessions.filter(row => row.machine !== answer.machine), await $.clock.now())
+      ? listRows(answer.sessions.filter(row => row.agent || row.machine !== answer.machine), await $.clock.now())
       : 'Sessions on other machines: unknown, because the session mail hub does not answer.'
     if (!rows) {
       return out
