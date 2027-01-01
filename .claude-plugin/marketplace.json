@@ -70,6 +70,13 @@
       "keywords": ["sessions", "messages", "multi-machine", "mod"]
     },
     {
+      "name": "session-mail-row",
+      "source": "./plugins/session-mail-row",
+      "description": "Shows the mail of session-mail as one dim line for each letter in the transcript, and ctrl+o shows the full text.",
+      "category": "productivity",
+      "keywords": ["sessions", "messages", "transcript", "mod"]
+    },
+    {
       "name": "session-swap",
       "source": "./plugins/session-swap",
       "description": "A command that compacts a long session and starts it again in a new process in the same Orca tab, with a small transcript, and a guard that refuses a Write of a large file in the directories you name.",
