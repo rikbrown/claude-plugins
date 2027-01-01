@@ -52,6 +52,7 @@ const HELD = {
   unreadable: [],
 };
 
+const OUTSIDE_ORCA = { terminal: 'B=c' };
 const row = (id, more = {}) => ({ id, source: 'cli', kind: 'user', name: 'Fix login', cwd: '/work/orders', ...more });
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -98,7 +99,8 @@ touch "${dir}/request-$request"
 cat '${dir}/receipt'`);
   script(program, `[ ! -e '${dir}/refuse' ] || { echo refused >&2; exit 1; }\nprintf '%s\\0' "$CODEX_HOME" "$@" >> '${dir}/queued'`);
 
-  const path = join(home, 'state_5.sqlite');
+  const path = join(home, 'state_10.sqlite');
+  writeFileSync(join(home, 'state_9.sqlite'), '');
   const database = new DatabaseSync(path);
   database.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT, thread_source TEXT, name TEXT, cwd TEXT)');
   const know = ({ id, source, kind, name, cwd }) => database.prepare('INSERT OR REPLACE INTO threads VALUES (?, ?, ?, ?, ?)').run(id, source, kind, name, cwd);
@@ -120,7 +122,7 @@ cat '${dir}/receipt'`);
   const show = (...processes) => {
     replace('ps', processes.map(({ pid, tty = 'ttys001', state = 'S+', terminal = 'ORCA_TERMINAL_HANDLE=term_1' }) =>
       `${pid} ${tty} ${state} Thu Dec 31 11:52:40 2026     codex -c x.ORCA_TERMINAL_HANDLE='term_0' HOME=/me ${terminal} ORCA_CLI_BIN_DIR=${bin} A=b\n`).join(''));
-    replace('lsof', processes.map(({ pid, threads, conversation }) => {
+    replace('lsof', processes.map(({ pid, threads, conversation, isDatabaseOpen = true }) => {
       if (conversation) {
         return `p${pid}\nfcwd\nn/work\nf20\nn${agyHome}/presence\nf21\nn${agyHome}/presence/${conversation}.lock\n`;
       }
@@ -132,7 +134,7 @@ cat '${dir}/receipt'`);
         return lock;
       });
       // The order of the open files says nothing, because a process uses a number again.
-      const files = [path, ...locks.reverse()].map((name, at) => `f${20 + at}\nn${name}\n`).join('');
+      const files = [...(isDatabaseOpen ? [path] : []), ...locks.reverse()].map((name, at) => `f${20 + at}\nn${name}\n`).join('');
 
       return `p${pid}\nfcwd\nn/work\nftxt\nn${program}\nftxt\nn/usr/lib/dyld\n${files}`;
     }).join(''));
@@ -197,7 +199,7 @@ cat '${dir}/receipt'`);
 test('a Codex session gets mail, answers, and gets the answer to that', () => withBridge(async ({ home, state, show, know, send, poll, listed, queued, letters, shell }) => {
   know(row(LOGIN));
   know(row(OTHER, { name: null, cwd: '/' }));
-  show({ pid: 1, threads: [LOGIN] }, { pid: 2, threads: [OTHER], terminal: 'ORCA_TERMINAL_HANDLE=term_2' });
+  show({ pid: 1, threads: [LOGIN], ...OUTSIDE_ORCA }, { pid: 2, threads: [OTHER], terminal: 'ORCA_TERMINAL_HANDLE=term_2' });
   assert.equal((await listed(LOGIN_ADDRESS)).agent, 'codex');
   await listed('laptop/unnamed [30f4d77e]');
 
@@ -237,7 +239,7 @@ test('runs of codex exec, subagents, side chats and the app server get no mailbo
 
 test('mail that Codex refuses stays, and a restart neither loses nor repeats mail', () => withBridge(async ({ dir, state, show, know, send, listed, letters, start, stop, output }) => {
   know(row(LOGIN));
-  show({ pid: 1, threads: [LOGIN] });
+  show({ pid: 1, threads: [LOGIN], ...OUTSIDE_ORCA });
   await listed(LOGIN_ADDRESS);
   writeFileSync(join(dir, 'refuse'), '');
   await send(LOGIN_ADDRESS, 'one');
@@ -265,9 +267,9 @@ test('mail that Codex refuses stays, and a restart neither loses nor repeats mai
 
 test('the mailbox follows the process to a new thread, and mail waits for its first turn', () => withBridge(async ({ show, know, send, rows, listed, letters }) => {
   know(row(LOGIN));
-  show({ pid: 1, threads: [LOGIN] });
+  show({ pid: 1, threads: [LOGIN], ...OUTSIDE_ORCA });
   await listed(LOGIN_ADDRESS);
-  show({ pid: 1, threads: [LOGIN, OTHER] });
+  show({ pid: 1, threads: [LOGIN, OTHER], ...OUTSIDE_ORCA });
   await send(LOGIN_ADDRESS, 'to the window');
   await pause(4_000);
   assert.deepEqual(letters(), []);
@@ -283,45 +285,83 @@ test('the mailbox follows the process to a new thread, and mail waits for its fi
 
 test('a session that ended leaves the list, and gets its mail when it is resumed', () => withBridge(async ({ dir, state, show, know, send, rows, listed, letters }) => {
   know(row(LOGIN));
-  show({ pid: 1, threads: [LOGIN] });
+  show({ pid: 1, threads: [LOGIN], ...OUTSIDE_ORCA });
   await listed(LOGIN_ADDRESS);
   writeFileSync(join(dir, 'refuse'), '');
   await send(LOGIN_ADDRESS, 'for later');
   show();
   await until(async () => (await rows()).every(({ isOnline }) => !isOnline) && readdirSync(state).length === 0, 'end of the session');
   rmSync(join(dir, 'refuse'));
-  show({ pid: 7, threads: [LOGIN] });
+  show({ pid: 7, threads: [LOGIN], ...OUTSIDE_ORCA });
   await until(() => letters().length > 0, 'mail');
   assert.deepEqual(letters(), [[LOGIN, 'for later']]);
 }));
 
-test('mail joins the turn of a busy Codex session, and goes to its queue when typing is not safe', () => withBridge(async ({ dir, show, know, send, screen, receipt, listed, letters, typedLetters }) => {
+test('mail is typed into an empty prompt box of Codex, waits for a draft or a menu, and is queued without a screen', () => withBridge(async ({ dir, show, know, send, screen, receipt, listed, letters, typedLetters, output }) => {
   know(row(LOGIN));
   show({ pid: 1, threads: [LOGIN] });
   await listed(LOGIN_ADDRESS);
-  const arrives = async (text, found) => {
-    await send(LOGIN_ADDRESS, text);
-    await until(() => found().flat().includes(text), text);
+  const arrives = (text, found) => until(() => found().flat().includes(text), text);
+  const waits = async what => {
+    const before = [typedLetters(), letters()];
+    await pause(3_500);
+    assert.deepEqual([typedLetters(), letters()], before, what);
   };
   receipt('input_accepted');
-  screen('codexBusy');
-  await arrives('busy', typedLetters);
-  screen('codex');
-  await arrives('idle', letters);
+  for (const name of ['codex', 'codexBusy']) {
+    screen(name);
+    await send(LOGIN_ADDRESS, name);
+    await arrives(name, typedLetters);
+  }
   screen('codexDraft');
-  await arrives('draft', letters);
+  await send(LOGIN_ADDRESS, 'after the draft');
+  await waits('draft');
+  screen('codexApproval');
+  await waits('menu');
   // Orca can see a menu that opened after the look at the screen.
-  screen('codexBusy');
   writeFileSync(join(dir, 'menu'), '');
-  await arrives('menu', letters);
+  screen('codex');
+  await waits('late menu');
+  rmSync(join(dir, 'menu'));
+  await arrives('after the draft', typedLetters);
+
+  screen('codexDraft');
+  show({ pid: 1, threads: [LOGIN], state: 'T' });
+  await send(LOGIN_ADDRESS, 'in the background');
+  await arrives('in the background', letters);
+  show({ pid: 1, threads: [LOGIN] });
   writeFileSync(join(dir, 'orca-down'), '');
+  await send(LOGIN_ADDRESS, 'no Orca');
   await arrives('no Orca', letters);
   rmSync(join(dir, 'orca-down'));
-  rmSync(join(dir, 'menu'));
-  show({ pid: 1, threads: [LOGIN], terminal: 'B=c' });
+  show({ pid: 1, threads: [LOGIN], ...OUTSIDE_ORCA });
+  await send(LOGIN_ADDRESS, 'no terminal');
   await arrives('no terminal', letters);
-  assert.deepEqual(typedLetters(), ['busy']);
-  assert.equal(letters().length, 5);
+  assert.deepEqual(typedLetters(), ['codex', 'codexBusy', 'after the draft']);
+  assert.deepEqual(letters().map(([, letter]) => letter), ['in the background', 'no Orca', 'no terminal']);
+  assert.equal(output(), '');
+}));
+
+test('a Codex session that closed its database gets mail, from the latest database in its home', () => withBridge(async ({ home, show, know, send, rows, listed, typedLetters, output }) => {
+  know(row(LOGIN));
+  show({ pid: 1, threads: [LOGIN], isDatabaseOpen: false });
+  await listed(LOGIN_ADDRESS);
+  await send(LOGIN_ADDRESS, 'one');
+  await until(() => typedLetters().length === 1, 'mail');
+
+  const names = readdirSync(home).filter(name => name.startsWith('state_'));
+  for (const name of names) {
+    renameSync(join(home, name), join(home, `away_${name}`));
+  }
+  await send(LOGIN_ADDRESS, 'two');
+  await pause(7_000);
+  assert.equal(output().match(/cannot read a session of codex \(no state database in /g).length, 1);
+  assert.equal((await rows()).filter(({ isOnline }) => isOnline).length, 1);
+  for (const name of names) {
+    renameSync(join(home, `away_${name}`), join(home, name));
+  }
+  await until(() => typedLetters().length === 2, 'mail after the failure');
+  assert.deepEqual(typedLetters(), ['one', 'two']);
 }));
 
 test('text that Orca may have typed does not go to the queue of Codex too', () => withBridge(async ({ dir, show, know, send, screen, receipt, listed, letters, typedLetters, output }) => {
@@ -342,8 +382,8 @@ test('text that Orca may have typed does not go to the queue of Codex too', () =
   await pause(4_000);
   assert.deepEqual([typedLetters(), letters()], [['one'], []]);
   rmSync(join(dir, 'menu'));
-  await until(() => letters().length > 0, 'next mail');
-  assert.deepEqual([typedLetters(), letters()], [['one'], [[LOGIN, 'two']]]);
+  await until(() => typedLetters().length > 1, 'next mail');
+  assert.deepEqual([typedLetters(), letters()], [['one', 'two'], []]);
 }));
 
 test('an Antigravity session gets mail, answers, and gets the answer to that', () => withBridge(async ({ show, knowConversation, send, poll, listed, typed, typedLetters, shell }) => {
@@ -453,7 +493,7 @@ test('the mailbox follows an Antigravity process to a new conversation', () => w
 test('an agent whose database cannot be read does not hold up the mail of the other', () => withBridge(async ({ agyHome, show, know, knowConversation, send, rows, listed, letters, typedLetters, output }) => {
   know(row(LOGIN));
   knowConversation({ id: REVIEW });
-  show({ pid: 1, threads: [LOGIN] }, { pid: 2, conversation: REVIEW, terminal: 'ORCA_TERMINAL_HANDLE=term_2' });
+  show({ pid: 1, threads: [LOGIN], ...OUTSIDE_ORCA }, { pid: 2, conversation: REVIEW, terminal: 'ORCA_TERMINAL_HANDLE=term_2' });
   await listed(LOGIN_ADDRESS);
   await listed(REVIEW_ADDRESS);
   const path = join(agyHome, 'conversation_summaries.db');
@@ -484,8 +524,8 @@ test('after a restart, text that Orca may have typed enters once, and no control
   await pause(4_000);
   assert.deepEqual([typedLetters(), letters()], [['one[201~\n\ttwo'], []]);
   screen('codex');
-  await until(() => letters().length > 0, 'next mail');
-  assert.deepEqual([typedLetters(), letters()], [['one[201~\n\ttwo'], [[LOGIN, 'three']]]);
+  await until(() => typedLetters().length > 1, 'next mail');
+  assert.deepEqual([typedLetters(), letters()], [['one[201~\n\ttwo', 'three'], []]);
   await until(() => readdirSync(state).every(name => /^ENTERED=\nPENDING=$/m.test(readFileSync(join(state, name), 'utf8'))), 'report to the hub');
 }));
 

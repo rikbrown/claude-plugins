@@ -153,7 +153,7 @@ laptop/orders [f3f976f7]  ·  antigravity
 
 | Session | Idle | Busy | A draft in the prompt box, or an open menu |
 | --- | --- | --- | --- |
-| Codex in an Orca terminal | a new turn, after about 10 seconds | joins the turn, after about 10 seconds | enters as in Codex elsewhere |
+| Codex in an Orca terminal | a new turn, after about 10 seconds | joins the turn, after about 10 seconds | waits until the box is empty |
 | Codex elsewhere | a new turn, after about 10 seconds | enters when the turn ends | makes no difference, and the draft stays |
 | Antigravity in an Orca terminal | a new turn, after about 1 second | enters when the turn ends | waits until the box is empty |
 
@@ -163,8 +163,9 @@ The mail tells the agent to answer with `session-mail send`. Inside a session th
 the name of the session, so the receiver can answer too.
 
 The bridge needs no hook in Codex or Antigravity: both hold a lock file open for each conversation, and the bridge finds
-the sessions there. It delivers with `codex queue`, or types the mail with `orca terminal send`. Before it types, it reads
-the screen, and it types only into an empty prompt box. It needs the hub and the token from above, Node.js 22.18 or later,
+the sessions there. In an Orca terminal, it types the mail with `orca terminal send`. Before it types, it reads the screen,
+and it types only into an empty prompt box. It delivers with `codex queue` to a Codex session outside Orca, in the
+background, or whose screen it cannot read. It needs the hub and the token from above, Node.js 22.18 or later,
 `lsof`, and the `session-mail` command on the `PATH` of the agents. Tested with Codex 0.180.0, Antigravity 1.6.7 and
 Orca 1.4.323 on macOS.
 
@@ -290,11 +291,12 @@ For the sessions that the bridge serves:
 - Text that the bridge types is in the prompt box for a moment before Orca presses Enter: up to 9 seconds in a busy Codex
   session, and less than a second in Antigravity. What you type in that moment is sent with the mail.
 - The bridge knows an empty prompt box by the last line of the screen. When an update of the agent changes that line, mail
-  for a busy Codex session enters when its turn ends, and mail for Antigravity waits.
+  for its sessions in Orca waits at the hub.
 
 For Codex sessions:
 
-- After you interrupt a turn, Codex holds the mail in its queue until the next turn that you start has ended.
+- While a side chat is on the screen of an Orca terminal, mail waits at the hub until you go back to the main thread.
+- After you interrupt a turn, Codex holds the mail that is in its queue until the next turn that you start has ended.
 - Only a TUI that runs its own threads gets an address. Orca starts Codex in that way. Elsewhere, use
   `codex --no-daemon`: without it, the threads run in the shared app server of Codex, and the bridge leaves them out. It
   also leaves out `codex exec`, subagents and side chats.

@@ -1,11 +1,12 @@
-import { statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import { readScreen, type } from './orca.mts'
-import { type Attempt, type Conversation, type OpenFiles, RUN_TIMEOUT_MS, type Running, type Terminal, nameOf, run } from './shared.mts'
+import { type Conversation, type OpenFiles, RUN_TIMEOUT_MS, type Running, nameOf, run } from './shared.mts'
 
 const LOCK = /^(.*)\/thread-writer-locks\/([0-9a-f-]{36})\.lock$/
-const DATABASE = /\/state_\d+\.sqlite$/
+const DATABASE = /(^|\/)state_\d+\.sqlite$/
 
 type Thread = { isMain: number; name: string | null; cwd: string }
 
@@ -16,10 +17,12 @@ export function readCodex({ program, files }: OpenFiles, { isForeground, orca }:
 
     return id ? [{ home, id, openedAt: statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0 }] : []
   })
-  if (locks.length === 0) {
+  const [lock] = locks
+  if (!lock) {
     return undefined
   }
-  const threads = readThreads(files.find(file => DATABASE.test(file)), locks.map(({ id }) => id))
+  // Codex closes the database when the session is idle for some minutes, and keeps the lock file open.
+  const threads = readThreads(files.find(file => DATABASE.test(file)) ?? findDatabase(lock.home), locks.map(({ id }) => id))
   // After /new, the lock of the earlier thread stays for about a minute. A switch to a thread renews the time of its lock.
   const [current] = locks
     .filter(({ id }) => threads.get(id)?.isMain !== 0)
@@ -35,19 +38,26 @@ export function readCodex({ program, files }: OpenFiles, { isForeground, orca }:
     // The ID starts with the time, so threads of the same minute differ only in the last group.
     id: id.split('-').at(-1) ?? id,
     name: nameOf(thread.name, thread.cwd),
-    deliver: async (text, attempt) =>
-      (await steer(isForeground ? orca : undefined, text, attempt)) || (!attempt.isRepeat && queue({ program, home, id, text })),
+    // `codex queue` holds the text until the turn ends. Text that is typed joins the turn after the tool call that runs.
+    deliver: async (text, attempt) => {
+      const screen = orca && isForeground ? await readScreen(orca).catch(() => []) : []
+      if (orca && screen.length > 0) {
+        return type(orca, screen, text, attempt)
+      }
+
+      return !attempt.isRepeat && queue({ program, home, id, text })
+    },
   }
 }
 
-// `codex queue` holds the text until the turn ends. Text that is typed joins the turn after the tool call that runs.
-async function steer(orca: Terminal | undefined, text: string, attempt: Attempt): Promise<boolean> {
-  if (!orca) {
-    return false
+function findDatabase(home: string): string {
+  const { compare } = new Intl.Collator('en', { numeric: true })
+  const latest = readdirSync(home).filter(name => DATABASE.test(name)).sort(compare).at(-1)
+  if (!latest) {
+    throw new Error(`no state database in ${home}`)
   }
-  const screen = await readScreen(orca).catch(() => [])
 
-  return (attempt.isRepeat || screen.some(line => line.includes('esc to interrupt'))) && type(orca, screen, text, attempt)
+  return join(home, latest)
 }
 
 async function queue({ program, home, id, text }: { program: string; home: string; id: string; text: string }): Promise<boolean> {
@@ -65,10 +75,7 @@ async function queue({ program, home, id, text }: { program: string; home: strin
   }
 }
 
-function readThreads(path: string | undefined, ids: string[]): Map<string, Thread> {
-  if (!path) {
-    return new Map()
-  }
+function readThreads(path: string, ids: string[]): Map<string, Thread> {
   const database = new DatabaseSync(path, { readOnly: true })
   try {
     // The others are runs of `codex exec`, subagents and side chats.
