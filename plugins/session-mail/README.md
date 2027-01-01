@@ -153,7 +153,7 @@ laptop/orders [f3f976f7]  ·  antigravity
 
 | Session | Idle | Busy | A draft in the prompt box, or an open menu |
 | --- | --- | --- | --- |
-| Codex in an Orca terminal | a new turn, after about 10 seconds | joins the turn, after about 10 seconds | waits until the box is empty |
+| Codex in an Orca terminal | a new turn, after about 2 seconds | joins the turn, after about 10 seconds | waits until the box is empty |
 | Codex elsewhere | a new turn, after about 10 seconds | enters when the turn ends | makes no difference, and the draft stays |
 | Antigravity in an Orca terminal | a new turn, after about 1 second | enters when the turn ends | waits until the box is empty |
 
@@ -289,7 +289,8 @@ For the sessions that the bridge serves:
   for a moment in the list of processes, and on Linux a prompt of more than 128 KB does not enter, and holds up the mail
   after it.
 - Text that the bridge types is in the prompt box for a moment before Orca presses Enter: up to 9 seconds in a busy Codex
-  session, and less than a second in Antigravity. What you type in that moment is sent with the mail.
+  session, up to 2 seconds in an idle one, and less than a second in Antigravity. What you type in that moment is sent with
+  the mail.
 - The bridge knows an empty prompt box by the last line of the screen. When an update of the agent changes that line, mail
   for its sessions in Orca waits at the hub.
 
