@@ -1,0 +1,14 @@
+{
+  "name": "session-mail-row",
+  "displayName": "Session Mail Row",
+  "version": "0.1.0",
+  "description": "Shows the mail of the session-mail plugin as one dim line for each letter, and ctrl+o shows the full text",
+  "author": {
+    "name": "Rik Brown",
+    "url": "https://github.com/rikbrown"
+  },
+  "homepage": "https://github.com/rikbrown/claude-plugins/blob/main/plugins/session-mail-row/README.md",
+  "repository": "https://github.com/rikbrown/claude-plugins",
+  "license": "MIT",
+  "keywords": ["sessions", "messages", "transcript", "mod"]
+}

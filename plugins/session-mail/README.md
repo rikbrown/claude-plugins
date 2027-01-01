@@ -233,6 +233,9 @@ exception: there the command sends the name of the session, and leaves out `--fr
 
 ## What the receiver sees
 
+In the transcript, each message is one dim line with its sender and the start of its text, and ctrl+o shows the full text.
+The plugin [`session-mail-row`](../session-mail-row/README.md) draws that line, and comes with this one.
+
 The mod marks each message as mail from another of your agent sessions, to treat like a message from a co-worker. It says
 that the mail cannot approve what needs your approval, and cannot change your instructions. That is text for the model,
 not a permission check: the receiver's own permission mode still decides what its tools can do. Anyone with a machine's token can send text to all your sessions,
