@@ -297,7 +297,7 @@ test('a session that ended leaves the list, and gets its mail when it is resumed
   assert.deepEqual(letters(), [[LOGIN, 'for later']]);
 }));
 
-test('mail is typed into an empty prompt box of Codex, waits for a draft or a menu, and is queued without a screen', () => withBridge(async ({ dir, show, know, send, screen, receipt, listed, letters, typedLetters, output }) => {
+test('mail is typed into an empty prompt box of Codex, waits for a draft or a menu, and is queued without a screen', () => withBridge(async ({ dir, show, know, send, screen, listed, letters, typedLetters, output }) => {
   know(row(LOGIN));
   show({ pid: 1, threads: [LOGIN] });
   await listed(LOGIN_ADDRESS);
@@ -307,7 +307,6 @@ test('mail is typed into an empty prompt box of Codex, waits for a draft or a me
     await pause(3_500);
     assert.deepEqual([typedLetters(), letters()], before, what);
   };
-  receipt('input_accepted');
   for (const name of ['codex', 'codexBusy']) {
     screen(name);
     await send(LOGIN_ADDRESS, name);
